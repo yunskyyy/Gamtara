@@ -1,0 +1,131 @@
+/**
+ * GAMTARA DOMAIN SINGLE SOURCE OF TRUTH
+ * Standar baku untuk Role, Status Akun, Status Booking, Permintaan Pemandu,
+ * Sengketa, Pencairan Dana, dan Kategori Alat di seluruh aplikasi & Supabase.
+ */
+
+export const USER_ROLE = {
+  CUSTOMER: "customer",
+  VENDOR: "vendor",
+  GUIDE: "guide",
+  ADMIN: "admin",
+} as const;
+
+export type UserRole = (typeof USER_ROLE)[keyof typeof USER_ROLE];
+
+export const ACCOUNT_STATUS = {
+  PENDING_APPROVAL: "PENDING_APPROVAL",
+  ACTIVE: "ACTIVE",
+  SUSPENDED: "SUSPENDED",
+} as const;
+
+export type AccountStatus = (typeof ACCOUNT_STATUS)[keyof typeof ACCOUNT_STATUS];
+
+export const BOOKING_STATUS = {
+  PENDING_PAYMENT: "PENDING_PAYMENT",
+  PAID: "PAID",
+  IN_USE: "IN_USE",
+  COMPLETED: "COMPLETED",
+  DISPUTE_UNPAID: "DISPUTE_UNPAID",
+  OVERDUE: "OVERDUE",
+  CANCELLED_FORCE_MAJEURE: "CANCELLED_FORCE_MAJEURE",
+} as const;
+
+export type BookingStatus = (typeof BOOKING_STATUS)[keyof typeof BOOKING_STATUS];
+
+export const LOCKED_BOOKING_STATUSES: readonly string[] = [
+  BOOKING_STATUS.COMPLETED,
+  BOOKING_STATUS.DISPUTE_UNPAID,
+  BOOKING_STATUS.CANCELLED_FORCE_MAJEURE,
+  // Kompatibilitas data lama bila masih ada di DB
+  "SELESAI",
+  "SENGKETA",
+];
+
+export function isBookingChatLocked(status?: string | null): boolean {
+  if (!status) return false;
+  return LOCKED_BOOKING_STATUSES.includes(status.toUpperCase());
+}
+
+export const BOOKING_STATUS_LABEL: Record<BookingStatus, string> = {
+  PENDING_PAYMENT: "Menunggu Pembayaran",
+  PAID: "Lunas & Aktif",
+  IN_USE: "Sedang Digunakan",
+  COMPLETED: "Selesai",
+  DISPUTE_UNPAID: "Dalam Sengketa",
+  OVERDUE: "Terlambat Kembali",
+  CANCELLED_FORCE_MAJEURE: "Dibatalkan",
+};
+
+export function getBookingStatusLabel(status?: string | null): string {
+  if (!status) return "Status Tidak Diketahui";
+  const upper = status.toUpperCase() as BookingStatus;
+  return BOOKING_STATUS_LABEL[upper] ?? status;
+}
+
+export const GUIDE_REQUEST_STATUS = {
+  PENDING: "PENDING",
+  APPROVED: "APPROVED",
+  REJECTED: "REJECTED",
+  PAID: "PAID",
+  COMPLETED: "COMPLETED",
+} as const;
+
+export type GuideRequestStatus =
+  (typeof GUIDE_REQUEST_STATUS)[keyof typeof GUIDE_REQUEST_STATUS];
+
+export function normalizeGuideRequestStatus(status?: string | null): GuideRequestStatus {
+  const upper = (status || "").toUpperCase();
+  switch (upper) {
+    case "MENUNGGU":
+    case GUIDE_REQUEST_STATUS.PENDING:
+      return GUIDE_REQUEST_STATUS.PENDING;
+    case "DISETUJUI":
+    case GUIDE_REQUEST_STATUS.APPROVED:
+      return GUIDE_REQUEST_STATUS.APPROVED;
+    case "DITOLAK":
+    case GUIDE_REQUEST_STATUS.REJECTED:
+      return GUIDE_REQUEST_STATUS.REJECTED;
+    case "LUNAS":
+    case GUIDE_REQUEST_STATUS.PAID:
+      return GUIDE_REQUEST_STATUS.PAID;
+    case "SELESAI":
+    case GUIDE_REQUEST_STATUS.COMPLETED:
+      return GUIDE_REQUEST_STATUS.COMPLETED;
+    default:
+      return GUIDE_REQUEST_STATUS.PENDING;
+  }
+}
+
+export const GUIDE_REQUEST_STATUS_LABEL: Record<GuideRequestStatus, string> = {
+  PENDING: "Menunggu Konfirmasi",
+  APPROVED: "Disetujui (Menunggu Bayar)",
+  REJECTED: "Ditolak",
+  PAID: "Lunas & Aktif",
+  COMPLETED: "Selesai",
+};
+
+export const DISPUTE_STATUS = {
+  INVESTIGATING: "INVESTIGATING",
+  APPROVED: "APPROVED",
+  REJECTED: "REJECTED",
+} as const;
+
+export type DisputeStatus = (typeof DISPUTE_STATUS)[keyof typeof DISPUTE_STATUS];
+
+export const PAYOUT_STATUS = {
+  SCHEDULED: "SCHEDULED",
+  PAID: "PAID",
+} as const;
+
+export type PayoutStatus = (typeof PAYOUT_STATUS)[keyof typeof PAYOUT_STATUS];
+
+export const TOOL_CATEGORIES = [
+  "Semua",
+  "Camping",
+  "Bahari",
+  "Fotografi",
+  "Hiking",
+] as const;
+
+export type ToolCategory = (typeof TOOL_CATEGORIES)[number];

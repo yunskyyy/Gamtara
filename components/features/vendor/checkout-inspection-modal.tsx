@@ -1,12 +1,114 @@
-﻿"use client";
+"use client";
 import * as React from "react";
 import { Upload } from "lucide-react";
+import { BOOKING_STATUS, DISPUTE_STATUS } from "@/lib/constants/domain";
+import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 
-export function VendorCheckoutInspectionModal({ isOpen, onClose, order }: { isOpen: boolean, onClose: () => void, order: any }) {
+export interface CheckoutOrderData {
+  bookingId: string;
+  orderId: string;
+}
+
+export function VendorCheckoutInspectionModal({
+  isOpen,
+  onClose,
+  order,
+  onSuccess,
+}: {
+  isOpen: boolean;
+  onClose: () => void;
+  order: CheckoutOrderData | null;
+  onSuccess?: () => void;
+}) {
   const [fines, setFines] = React.useState({ pasak: false, frame: false });
+  const [photoFile, setPhotoFile] = React.useState<File | null>(null);
+  const [isSubmitting, setIsSubmitting] = React.useState(false);
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+
   if (!isOpen || !order) return null;
-  
+
   const totalDenda = (fines.pasak ? 20000 : 0) + (fines.frame ? 35000 : 0);
+
+  const handleFinish = async () => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) return;
+    setIsSubmitting(true);
+
+    try {
+      let photoUrl = "";
+      if (photoFile) {
+        const ext = photoFile.name.split(".").pop() || "jpg";
+        const filePath = `inspections/after-${order.bookingId}-${Date.now()}.${ext}`;
+        const { error: uploadError } = await supabase.storage
+          .from("gamtara-storage")
+          .upload(filePath, photoFile);
+        if (uploadError) {
+          alert("Gagal mengunggah foto kondisi akhir: " + uploadError.message);
+          setIsSubmitting(false);
+          return;
+        }
+        const { data: pub } = supabase.storage.from("gamtara-storage").getPublicUrl(filePath);
+        photoUrl = pub.publicUrl;
+      }
+
+      if (photoUrl) {
+        await supabase
+          .from("booking_items")
+          .update({ photo_after: photoUrl })
+          .eq("booking_id", order.bookingId);
+      }
+
+      if (totalDenda > 0) {
+        const dueDate = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
+        const { error: dispErr } = await supabase.from("disputes").insert([
+          {
+            booking_id: order.bookingId,
+            total_fine: totalDenda,
+            due_date: dueDate,
+            status: DISPUTE_STATUS.INVESTIGATING,
+          },
+        ]);
+        if (dispErr) {
+          alert("Gagal mencatat klaim denda: " + dispErr.message);
+          setIsSubmitting(false);
+          return;
+        }
+      }
+
+      const nextStatus =
+        totalDenda > 0 ? BOOKING_STATUS.DISPUTE_UNPAID : BOOKING_STATUS.COMPLETED;
+
+      const { error: bookingErr } = await supabase
+        .from("bookings")
+        .update({ status: nextStatus })
+        .eq("id", order.bookingId);
+
+      if (bookingErr) {
+        alert("Gagal memperbarui status pesanan: " + bookingErr.message);
+        setIsSubmitting(false);
+        return;
+      }
+
+      if (totalDenda === 0) {
+        await supabase
+          .from("availability_logs")
+          .update({ status: "RETURNED" })
+          .eq("booking_id", order.bookingId);
+      }
+
+      alert(
+        totalDenda > 0
+          ? "Tagihan Denda & Sengketa Diterbitkan ke Admin!"
+          : "Barang Aman. Transaksi Selesai!"
+      );
+      setFines({ pasak: false, frame: false });
+      setPhotoFile(null);
+      onSuccess?.();
+      onClose();
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/90 backdrop-blur-sm">
@@ -19,29 +121,41 @@ export function VendorCheckoutInspectionModal({ isOpen, onClose, order }: { isOp
           <div className="font-mono text-xs border-b border-stone-300 pb-4 flex justify-between items-start">
             <div>
               <p><strong>ID Pesanan:</strong> {order.orderId}</p>
-              <p className="text-emerald-700 mt-1"><strong>Status Waktu:</strong> TEPAT WAKTU (Dikembalikan Hari Ini)</p>
+              <p className="text-emerald-700 mt-1"><strong>Inspeksi:</strong> Verifikasi kondisi pengembalian alat</p>
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
             <div>
               <label className="font-mono text-[10px] font-bold uppercase block mb-2">DOKUMENTASI KONDISI AKHIR</label>
-              <button className="w-full h-32 border border-dashed border-stone-800 bg-white rounded-sm flex flex-col items-center justify-center text-stone-500 hover:bg-stone-100 transition-colors cursor-pointer">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={(e) => setPhotoFile(e.target.files?.[0] || null)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="w-full h-32 border border-dashed border-stone-800 bg-white rounded-sm flex flex-col items-center justify-center text-stone-600 hover:bg-stone-100 transition-colors cursor-pointer px-2 text-center"
+              >
                 <Upload className="w-6 h-6 mb-2" />
-                <span className="font-mono text-[9px] uppercase">Upload Foto Saat Dikembalikan</span>
+                <span className="font-mono text-[9px] uppercase">
+                  {photoFile ? photoFile.name : "Upload Foto Saat Dikembalikan"}
+                </span>
               </button>
             </div>
             <div>
               <label className="font-mono text-[10px] font-bold uppercase block mb-2">CHECKLIST KELENGKAPAN & KERUSAKAN</label>
               <div className="space-y-2 text-xs font-mono bg-white border border-stone-300 p-3 rounded-sm">
-                <label className="flex items-center gap-2"><input type="checkbox" disabled checked className="accent-[#1d3a28]" /> Outer Tenda (Baik)</label>
-                <label className="flex items-center gap-2"><input type="checkbox" disabled checked className="accent-[#1d3a28]" /> Inner Tenda (Baik)</label>
+                <label className="flex items-center gap-2"><input type="checkbox" disabled checked className="accent-[#1d3a28]" /> Kondisi Utama (Dicek)</label>
                 <label className="flex items-center gap-2 text-rose-700 font-bold cursor-pointer">
-                  <input type="checkbox" checked={fines.pasak} onChange={(e) => setFines({...fines, pasak: e.target.checked})} className="accent-rose-600 cursor-pointer" /> 
-                  Pasak Tenda (Hilang) ➔ Rp 20.000
+                  <input type="checkbox" checked={fines.pasak} onChange={(e) => setFines({ ...fines, pasak: e.target.checked })} className="accent-rose-600 cursor-pointer" />
+                  Komponen Kecil Hilang ➔ Rp 20.000
                 </label>
                 <label className="flex items-center gap-2 text-rose-700 font-bold cursor-pointer">
-                  <input type="checkbox" checked={fines.frame} onChange={(e) => setFines({...fines, frame: e.target.checked})} className="accent-rose-600 cursor-pointer" /> 
-                  Kantong Frame (Sobek) ➔ Rp 35.000
+                  <input type="checkbox" checked={fines.frame} onChange={(e) => setFines({ ...fines, frame: e.target.checked })} className="accent-rose-600 cursor-pointer" />
+                  Kerusakan / Sobek ➔ Rp 35.000
                 </label>
               </div>
               <div className="mt-4 p-3 bg-rose-100 border border-rose-300 rounded-sm flex justify-between items-center">
@@ -53,8 +167,12 @@ export function VendorCheckoutInspectionModal({ isOpen, onClose, order }: { isOp
         </div>
         <div className="p-4 border-t border-stone-800 bg-stone-200 flex justify-between items-center">
           <button onClick={onClose} className="px-6 py-2.5 border border-stone-800 font-mono text-xs font-bold uppercase tracking-widest rounded-sm hover:bg-stone-300 cursor-pointer">Batal</button>
-          <button onClick={() => { alert(totalDenda > 0 ? "Tagihan Denda Diterbitkan!" : "Barang Aman. Transaksi Selesai!"); onClose(); }} className={`px-6 py-3 text-white font-mono text-xs font-bold uppercase tracking-widest rounded-sm cursor-pointer ${totalDenda > 0 ? "bg-rose-700 hover:bg-rose-800" : "bg-[#1d3a28] hover:bg-[#152a1b]"}`}>
-            {totalDenda > 0 ? "Terbitkan Tagihan Denda" : "Proses Keluar (Selesai)"}
+          <button
+            onClick={handleFinish}
+            disabled={isSubmitting}
+            className={`px-6 py-3 text-white font-mono text-xs font-bold uppercase tracking-widest rounded-sm cursor-pointer disabled:opacity-50 ${totalDenda > 0 ? "bg-rose-700 hover:bg-rose-800" : "bg-[#1d3a28] hover:bg-[#152a1b]"}`}
+          >
+            {isSubmitting ? "Menyimpan..." : totalDenda > 0 ? "Terbitkan Tagihan Denda" : "Proses Keluar (Selesai)"}
           </button>
         </div>
       </div>

@@ -1,14 +1,30 @@
-﻿"use client";
+"use client";
 import * as React from "react";
 import { ArrowLeft, MapPin, ShoppingBag, ArrowRight, Check } from "lucide-react";
 import { useBooking } from "@/lib/context/booking-context";
+import { useAuth } from "@/lib/context/auth-context";
 import { ToolItem } from "@/lib/context/tourism-context";
+import { AuthPromptModal } from "@/components/ui/auth-prompt-modal";
+import { AuthModal } from "@/components/features/auth/auth-modal";
+import { USER_ROLE } from "@/lib/constants/domain";
 import { useRouter } from "next/navigation";
 
 export function ProductDetailView({ tool }: { tool: ToolItem }) {
   const router = useRouter();
+  const { user } = useAuth();
   const { selectedTools, toggleTool } = useBooking();
+  const [isPromptOpen, setIsPromptOpen] = React.useState(false);
+  const [isAuthOpen, setIsAuthOpen] = React.useState(false);
   const isSelected = selectedTools.some((t) => t.id === tool.id);
+
+  const handleToggle = () => {
+    if (!user) { setIsPromptOpen(true); return; }
+    if (user.role !== USER_ROLE.CUSTOMER) {
+      alert("Hanya akun Wisatawan yang dapat menyewa peralatan.");
+      return;
+    }
+    toggleTool(tool);
+  };
 
   return (
     <div className="min-h-screen bg-[#f4f2eb] text-stone-900 font-sans pb-32">
@@ -57,7 +73,7 @@ export function ProductDetailView({ tool }: { tool: ToolItem }) {
           <div className="flex justify-between"><span>1x {tool.name} (3 Hari)</span><span className="font-bold">Rp {(tool.price * 3).toLocaleString("id-ID")}</span></div>
           <div className="flex justify-between text-stone-500 text-[10px]"><span>Lokasi Kirim: Kota Ternate ({tool.dist})</span><span className="text-emerald-600 font-bold">VALID</span></div>
         </div>
-        <button onClick={() => toggleTool(tool)} className={`w-full py-3 font-mono text-xs font-bold uppercase tracking-widest flex items-center justify-center gap-2 rounded-sm transition-colors cursor-pointer ${isSelected ? "bg-stone-200 text-stone-800 border border-stone-800" : "bg-[#1d3a28] text-white hover:bg-[#152a1b]"}`}>
+        <button onClick={handleToggle} className={`w-full py-3 font-mono text-xs font-bold uppercase tracking-widest flex items-center justify-center gap-2 rounded-sm transition-colors cursor-pointer ${isSelected ? "bg-stone-200 text-stone-800 border border-stone-800" : "bg-[#1d3a28] text-white hover:bg-[#152a1b]"}`}>
           {isSelected ? <><Check className="w-4 h-4" /> Terpilih</> : <><ShoppingBag className="w-4 h-4" /> Tambah ke Struk</>}
         </button>
         {isSelected && (
@@ -66,6 +82,8 @@ export function ProductDetailView({ tool }: { tool: ToolItem }) {
           </button>
         )}
       </div>
+      <AuthPromptModal isOpen={isPromptOpen} onClose={() => setIsPromptOpen(false)} onOpenAuth={() => setIsAuthOpen(true)} actionText="menyewa peralatan outdoor" />
+      <AuthModal isOpen={isAuthOpen} onClose={() => setIsAuthOpen(false)} />
     </div>
   );
 }

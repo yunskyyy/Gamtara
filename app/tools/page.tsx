@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import * as React from "react";
 import { Navbar } from "@/components/features/landing/navbar";
@@ -8,6 +8,8 @@ import { useAuth } from "@/lib/context/auth-context";
 import { useTourism, ToolItem } from "@/lib/context/tourism-context";
 import { MediaPreviewModal, PreviewData } from "@/components/ui/media-preview-modal";
 import { AuthPromptModal } from "@/components/ui/auth-prompt-modal";
+import { AuthModal } from "@/components/features/auth/auth-modal";
+import { TOOL_CATEGORIES, USER_ROLE } from "@/lib/constants/domain";
 import { Search, CheckCircle2, Check, MapPin, Eye, Store } from "lucide-react";
 
 export default function ToolsCatalogPage() {
@@ -19,6 +21,7 @@ export default function ToolsCatalogPage() {
   const [search, setSearch] = React.useState("");
   const [previewData, setPreviewData] = React.useState<PreviewData | null>(null);
   const [isPromptOpen, setIsPromptOpen] = React.useState(false);
+  const [isAuthOpen, setIsAuthOpen] = React.useState(false);
 
   const ownerList = ["Semua Toko", ...Array.from(new Set(tools.map((t) => t.ownerName)))];
 
@@ -31,6 +34,14 @@ export default function ToolsCatalogPage() {
 
   const handleSelectTool = (tool: ToolItem) => {
     if (!user) { setIsPromptOpen(true); return; }
+    if (user.role !== USER_ROLE.CUSTOMER) {
+      alert("Hanya akun Wisatawan yang dapat menyewa peralatan.");
+      return;
+    }
+    if (tool.stock <= 0) {
+      alert("Stok alat ini sedang kosong.");
+      return;
+    }
     toggleTool({ id: tool.id, name: tool.name, price: tool.price, ownerName: tool.ownerName, img: tool.img, vendorId: tool.vendorId, lat: tool.lat, lng: tool.lng });
   };
 
@@ -48,7 +59,7 @@ export default function ToolsCatalogPage() {
         <div className="space-y-4 mb-8">
           <div className="flex flex-col sm:flex-row gap-4 justify-between">
             <div className="flex gap-2 overflow-x-auto pb-2 text-xs font-semibold">
-              {["Semua", "Camping", "Bahari", "Fotografi", "Hiking"].map((cat) => (
+              {TOOL_CATEGORIES.map((cat) => (
                 <button key={cat} onClick={() => setSelectedCategory(cat)} className={`px-4 py-2 rounded-none uppercase tracking-wider transition-colors cursor-pointer border shrink-0 ${selectedCategory === cat ? "bg-[#1d3a28] text-white border-[#1d3a28]" : "bg-white text-stone-700 border-stone-300"}`}>
                   {cat}
                 </button>
@@ -77,19 +88,31 @@ export default function ToolsCatalogPage() {
               const isSelected = selectedTools.some((t) => t.id === tool.id);
               return (
                 <div key={tool.id} className="bg-white border border-stone-300 rounded-none p-5 shadow-sm hover:shadow-md transition-shadow text-center group">
-                  <div onClick={() => setPreviewData({ type: "tool", id: tool.id, name: tool.name, price: tool.price, img: tool.img, ownerName: tool.ownerName, categoryOrLang: tool.category, rating: tool.rating })} className="relative w-28 h-28 rounded-none overflow-hidden mx-auto mb-3 border border-stone-200 bg-stone-100 shadow-inner cursor-pointer">
+                  <div onClick={() => setPreviewData({ type: "tool", id: tool.id, name: tool.name, price: tool.price, img: tool.img, ownerName: tool.ownerName, vendorId: tool.vendorId, lat: tool.lat, lng: tool.lng, stock: tool.stock, categoryOrLang: tool.category, rating: tool.rating, desc: tool.desc })} className="relative w-28 h-28 rounded-none overflow-hidden mx-auto mb-3 border border-stone-200 bg-stone-100 shadow-inner cursor-pointer">
                     <img src={tool.img} alt={tool.name} className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
                     <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white"><Eye className="w-5 h-5" /></div>
                   </div>
-                  <h3 onClick={() => setPreviewData({ type: "tool", id: tool.id, name: tool.name, price: tool.price, img: tool.img, ownerName: tool.ownerName, categoryOrLang: tool.category, rating: tool.rating })} className="font-bold text-stone-900 text-lg mb-0.5 cursor-pointer hover:text-[#1d3a28]">{tool.name}</h3>
+                  <h3 onClick={() => setPreviewData({ type: "tool", id: tool.id, name: tool.name, price: tool.price, img: tool.img, ownerName: tool.ownerName, vendorId: tool.vendorId, lat: tool.lat, lng: tool.lng, stock: tool.stock, categoryOrLang: tool.category, rating: tool.rating, desc: tool.desc })} className="font-bold text-stone-900 text-lg mb-0.5 cursor-pointer hover:text-[#1d3a28]">{tool.name}</h3>
                   <p className="text-[#c5922e] text-xs font-bold mb-2 flex items-center justify-center gap-1"><MapPin className="w-3.5 h-3.5" /> Penyedia: {tool.ownerName} ({tool.loc})</p>
                   <p className="text-[#1d3a28] font-bold text-sm mb-4">Rp {tool.price.toLocaleString("id-ID")} <span className="text-stone-500 font-normal">/ hari</span></p>
                   <div className="pt-3 border-t border-stone-200 flex items-center justify-between text-xs text-stone-600 mb-4 font-sans">
                     <span>{tool.rentCount}x Disewa</span>
-                    <span className="text-[#1d3a28] font-bold flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> Tersedia</span>
+                    <span className={`font-bold flex items-center gap-1 ${tool.stock > 0 ? "text-[#1d3a28]" : "text-rose-600"}`}>
+                      <CheckCircle2 className="w-3.5 h-3.5" /> {tool.stock > 0 ? `Tersedia (${tool.stock})` : "Stok Habis"}
+                    </span>
                   </div>
-                  <button onClick={() => handleSelectTool(tool)} className={`w-full py-2.5 rounded-none text-xs uppercase tracking-wider font-bold transition-colors cursor-pointer flex items-center justify-center gap-2 ${isSelected ? "bg-[#1d3a28] text-white" : "bg-stone-900 text-white hover:bg-[#1d3a28]"}`}>
-                    {isSelected ? <><Check className="w-4 h-4" /> TERPILIH</> : "PILIH ALAT"}
+                  <button
+                    onClick={() => handleSelectTool(tool)}
+                    disabled={tool.stock <= 0}
+                    className={`w-full py-2.5 rounded-none text-xs uppercase tracking-wider font-bold transition-colors flex items-center justify-center gap-2 ${
+                      tool.stock <= 0
+                        ? "bg-stone-200 text-stone-500 cursor-not-allowed"
+                        : isSelected
+                        ? "bg-[#1d3a28] text-white cursor-pointer"
+                        : "bg-stone-900 text-white hover:bg-[#1d3a28] cursor-pointer"
+                    }`}
+                  >
+                    {tool.stock <= 0 ? "STOK HABIS" : isSelected ? <><Check className="w-4 h-4" /> TERPILIH</> : "PILIH ALAT"}
                   </button>
                 </div>
               );
@@ -99,7 +122,8 @@ export default function ToolsCatalogPage() {
       </div>
 
       <MediaPreviewModal data={previewData} onClose={() => setPreviewData(null)} />
-      <AuthPromptModal isOpen={isPromptOpen} onClose={() => setIsPromptOpen(false)} onOpenAuth={() => {}} actionText="menyewa peralatan outdoor" />
+      <AuthPromptModal isOpen={isPromptOpen} onClose={() => setIsPromptOpen(false)} onOpenAuth={() => setIsAuthOpen(true)} actionText="menyewa peralatan outdoor" />
+      <AuthModal isOpen={isAuthOpen} onClose={() => setIsAuthOpen(false)} />
     </main>
   );
 }

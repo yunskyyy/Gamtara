@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import * as React from "react";
 import { ArrowUpRight } from "lucide-react";
@@ -16,7 +16,7 @@ export function DestinationSections({ onSelectDestination }: SectionsProps) {
   const { destinations } = useTourism();
 
   return (
-    <div className="w-full bg-[#f4f2eb] py-20 px-4 sm:px-10">
+    <div id="destinations-section" className="w-full bg-[#f4f2eb] py-20 px-4 sm:px-10">
       <div className="max-w-7xl mx-auto space-y-20">
         {destinations.map((dest, idx) => {
           const isEven = idx % 2 === 1;

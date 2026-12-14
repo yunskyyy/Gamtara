@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import * as React from "react";
 import { Playfair_Display } from "next/font/google";
@@ -24,7 +24,12 @@ export function HeroSection() {
             Eksplorasi panorama alami Ternate. Sewa peralatan outdoor teruji dan nikmati perjalanan bersama Tour Guide lokal bersertifikat.
           </p>
           <button 
-            onClick={() => smoothScrollToElement("catalog-section")}
+            onClick={() => {
+              const targetId = document.getElementById("catalog-section")
+                ? "catalog-section"
+                : "destinations-section";
+              smoothScrollToElement(targetId);
+            }}
             className="bg-stone-900 hover:bg-[#1d3a28] text-stone-100 px-8 py-4 font-mono text-xs uppercase tracking-widest transition-colors flex items-center gap-3 cursor-pointer w-fit"
           >
             <span>Mulai Eksplorasi</span>

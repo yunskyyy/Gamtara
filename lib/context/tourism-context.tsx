@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import * as React from "react";
 import { fetchRealTools, fetchRealGuides } from "@/services/tourism-service";
@@ -25,41 +25,56 @@ const STATIC_DESTINATIONS: DestinationData[] = [
   { id: "maitara", title: "Pulau Maitara & Tidore", tag: "Ikonik Uang Seribu", desc: "Pemandangan legendaris pecahan uang seribu rupiah.", img: "https://images.unsplash.com/photo-1544551763-46a013bb70d5?w=1600&auto=format&fit=crop", suggestedTools: [], guides: [] },
 ];
 
-interface TourismContextType { tools: ToolItem[]; guides: GuideItem[]; destinations: DestinationData[]; isLoading: boolean; }
+interface TourismContextType { tools: ToolItem[]; guides: GuideItem[]; destinations: DestinationData[]; isLoading: boolean; refreshData: () => Promise<void>; }
 const TourismContext = React.createContext<TourismContextType | undefined>(undefined);
 
 export function TourismProvider({ children }: { children: React.ReactNode }) {
   const [tools, setTools] = React.useState<ToolItem[]>([]);
   const [guides, setGuides] = React.useState<GuideItem[]>([]);
   const [isLoading, setIsLoading] = React.useState(true);
+  const coordsRef = React.useRef<{ lat?: number; lng?: number }>({});
+
+  const loadData = React.useCallback(async () => {
+    try {
+      const [toolsData, guidesData] = await Promise.all([
+        fetchRealTools(coordsRef.current.lat, coordsRef.current.lng),
+        fetchRealGuides(),
+      ]);
+      if (toolsData) setTools(toolsData as ToolItem[]);
+      if (guidesData) setGuides(guidesData as GuideItem[]);
+    } catch (error) {
+      console.error(error);
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
 
   React.useEffect(() => {
-    async function loadData() {
-      try {
-        // Simulasi ambil lokasi user (jika diizinkan)
-        let userLat, userLng;
-        if (navigator.geolocation) {
-          navigator.geolocation.getCurrentPosition((pos) => {
-            userLat = pos.coords.latitude;
-            userLng = pos.coords.longitude;
-          });
+    if (typeof navigator !== "undefined" && navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          coordsRef.current = {
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+          };
+          loadData();
+        },
+        () => {
+          // Biarkan fallback ke pusat Ternate bila izin ditolak
         }
-        const [toolsData, guidesData] = await Promise.all([fetchRealTools(userLat, userLng), fetchRealGuides()]);
-        if (toolsData) setTools(toolsData as ToolItem[]);
-        if (guidesData) setGuides(guidesData as GuideItem[]);
-      } catch (error) { console.error(error); } finally { setIsLoading(false); }
+      );
     }
-    
+
     loadData();
     const interval = setInterval(() => { loadData(); }, 15000);
     return () => clearInterval(interval);
-  }, []);
+  }, [loadData]);
 
   const destinations = React.useMemo(() => {
     return STATIC_DESTINATIONS.map(dest => ({ ...dest, suggestedTools: tools.slice(0, 2), guides: guides.filter(g => g.specialtySpots.includes(dest.title)).slice(0, 2) }));
   }, [tools, guides]);
 
-  return <TourismContext.Provider value={{ tools, guides, destinations, isLoading }}>{children}</TourismContext.Provider>;
+  return <TourismContext.Provider value={{ tools, guides, destinations, isLoading, refreshData: loadData }}>{children}</TourismContext.Provider>;
 }
 
 export function useTourism() {

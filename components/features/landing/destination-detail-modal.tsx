@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import * as React from "react";
 import { motion, AnimatePresence } from "framer-motion";
@@ -32,17 +32,18 @@ export function DestinationDetailModal({ destination, onClose }: ModalProps) {
     toggleTool({ id: tool.id, name: tool.name, price: tool.price, ownerName: tool.ownerName || "Mitra Vendor", img: tool.img, vendorId: tool.vendorId || "v-default", lat: tool.lat || 0, lng: tool.lng || 0 });
   };
 
-  // FUNGSI INI YANG SEBELUMNYA HILANG DAN MEMBUAT GAGAL BUILD
-  const handleRequestGuide = (guide: GuideItem) => {
+  const handleRequestGuide = async (guide: GuideItem) => {
     if (!user) { setIsPromptOpen(true); return; }
     if (!isCustomer) { alert("Hanya wisatawan (Klien) yang dapat meminta pemandu."); return; }
-    createGuideRequest(
+    const ok = await createGuideRequest(
       { id: guide.id, name: guide.name, price: guide.price, avatar: guide.avatar },
       destination.title,
       user.name,
-      "15 Juni 2025"
+      new Date().toISOString().split("T")[0]
     );
-    alert(`Permintaan dampingan ke ${guide.name} berhasil dikirim! Cek profil.`);
+    if (ok) {
+      alert(`Permintaan dampingan ke ${guide.name} berhasil dikirim! Cek profil.`);
+    }
   };
 
   return (

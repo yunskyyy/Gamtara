@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import * as React from "react";
 import Link from "next/link";
@@ -7,13 +7,14 @@ import { Logo } from "@/components/ui/logo";
 import { AuthModal } from "@/components/features/auth/auth-modal";
 import { useAuth } from "@/lib/context/auth-context";
 import { Menu, X } from "lucide-react";
+import { USER_ROLE } from "@/lib/constants/domain";
 
 export function Navbar() {
   const { user } = useAuth();
   const [isAuthOpen, setIsAuthOpen] = React.useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = React.useState(false);
 
-  const isAdmin = user?.role === "admin";
+  const isAdmin = user?.role === USER_ROLE.ADMIN;
 
   return (
     <>
@@ -32,8 +33,8 @@ export function Navbar() {
                 <li><Link href="/guides" className="hover:text-[#1d3a28] transition-colors">Pemandu Wisata</Link></li>
               </>
             )}
-            {user?.role === "vendor" && <li><Link href="/vendor/pemilik" className="text-[#c5922e] hover:underline">Dashboard Penyedia</Link></li>}
-            {user?.role === "vendor" && <li><Link href="/vendor/pemandu" className="text-[#c5922e] hover:underline">Dashboard Pemandu</Link></li>}
+            {user?.role === USER_ROLE.VENDOR && <li><Link href="/vendor/pemilik" className="text-[#c5922e] hover:underline">Dashboard Penyedia</Link></li>}
+            {user?.role === USER_ROLE.GUIDE && <li><Link href="/vendor/pemandu" className="text-[#c5922e] hover:underline">Dashboard Pemandu</Link></li>}
             {isAdmin && <li><Link href="/admin/dashboard" className="text-rose-700 hover:underline">Dashboard Admin</Link></li>}
           </ul>
 
@@ -41,7 +42,7 @@ export function Navbar() {
             {user ? (
               <div className="hidden md:flex items-center">
                 <Link href="/profile" className="w-9 h-9 rounded-none overflow-hidden border-2 border-stone-300 hover:border-[#1d3a28] transition-colors cursor-pointer shadow-sm bg-stone-200 flex items-center justify-center text-[#1d3a28] font-bold text-xs">
-                  <img src={user.avatar || "/default-avatar.png"} alt="Profil" className="w-full h-full object-cover" />
+                  <img src={user.avatar || "/default-avatar.jpeg"} alt="Profil" className="w-full h-full object-cover" />
                 </Link>
               </div>
             ) : (
@@ -66,14 +67,14 @@ export function Navbar() {
                   <Link href="/guides" onClick={() => setIsMobileMenuOpen(false)} className="block py-3 border-b border-stone-200">Pemandu Wisata</Link>
                 </>
               )}
-              {user?.role === "vendor" && <Link href="/vendor/pemilik" onClick={() => setIsMobileMenuOpen(false)} className="block py-3 border-b border-stone-200 text-[#c5922e]">Dashboard Penyedia</Link>}
-              {user?.role === "vendor" && <Link href="/vendor/pemandu" onClick={() => setIsMobileMenuOpen(false)} className="block py-3 border-b border-stone-200 text-[#c5922e]">Dashboard Pemandu</Link>}
+              {user?.role === USER_ROLE.VENDOR && <Link href="/vendor/pemilik" onClick={() => setIsMobileMenuOpen(false)} className="block py-3 border-b border-stone-200 text-[#c5922e]">Dashboard Penyedia</Link>}
+              {user?.role === USER_ROLE.GUIDE && <Link href="/vendor/pemandu" onClick={() => setIsMobileMenuOpen(false)} className="block py-3 border-b border-stone-200 text-[#c5922e]">Dashboard Pemandu</Link>}
               {isAdmin && <Link href="/admin/dashboard" onClick={() => setIsMobileMenuOpen(false)} className="block py-3 border-b border-stone-200 text-rose-700">Dashboard Admin</Link>}
               
               {user ? (
                 <Link href="/profile" onClick={() => setIsMobileMenuOpen(false)} className="block py-3 text-[#1d3a28] flex items-center gap-2">
                   <div className="w-6 h-6 rounded-none bg-stone-200 flex items-center justify-center text-[8px] font-bold border border-stone-300">
-                    <img src={user.avatar || "/default-avatar.png"} className="w-full h-full object-cover" />
+                    <img src={user.avatar || "/default-avatar.jpeg"} className="w-full h-full object-cover" />
                   </div>
                   Profil Saya
                 </Link>

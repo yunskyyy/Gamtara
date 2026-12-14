@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import * as React from "react";
 import { motion, AnimatePresence } from "framer-motion";
@@ -10,18 +10,24 @@ export function SplashScreen() {
   React.useEffect(() => {
     // Cek apakah splash screen sudah pernah dimainkan di sesi ini
     const hasPlayed = sessionStorage.getItem("gamtara_splash_played");
-    
-    if (!hasPlayed) {
-      setStage("entry");
+    if (hasPlayed) return;
+
+    const t0 = setTimeout(() => setStage("entry"), 0);
+    const t1 = setTimeout(() => setStage("fadeText"), 1800);
+    const t2 = setTimeout(() => setStage("zoomLogo"), 2200);
+    const t3 = setTimeout(() => setStage("dissolveBg"), 2800);
+    const t4 = setTimeout(() => {
       sessionStorage.setItem("gamtara_splash_played", "true");
+      setStage("done");
+    }, 3400);
 
-      const t1 = setTimeout(() => setStage("fadeText"), 1800);
-      const t2 = setTimeout(() => setStage("zoomLogo"), 2200);
-      const t3 = setTimeout(() => setStage("dissolveBg"), 2800);
-      const t4 = setTimeout(() => setStage("done"), 3400);
-
-      return () => { clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); clearTimeout(t4); };
-    }
+    return () => {
+      clearTimeout(t0);
+      clearTimeout(t1);
+      clearTimeout(t2);
+      clearTimeout(t3);
+      clearTimeout(t4);
+    };
   }, []);
 
   if (stage === "done") return null;
@@ -36,7 +42,9 @@ export function SplashScreen() {
         initial={{ opacity: 1 }}
         animate={{ opacity: isBgDissolved ? 0 : 1 }}
         transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
-        className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[#f4f2eb] text-stone-900 select-none pointer-events-auto"
+        className={`fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[#f4f2eb] text-stone-900 select-none ${
+          isBgDissolved ? "pointer-events-none" : "pointer-events-auto"
+        }`}
       >
         <motion.div
           initial={{ scale: 0.85, opacity: 0, y: 15 }}

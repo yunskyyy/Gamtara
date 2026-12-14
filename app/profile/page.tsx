@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import * as React from "react";
 import Link from "next/link";
@@ -6,20 +6,59 @@ import { useRouter } from "next/navigation";
 import { Navbar } from "@/components/features/landing/navbar";
 import { useAuth } from "@/lib/context/auth-context";
 import { useBooking } from "@/lib/context/booking-context";
-import { User, Phone, MapPin, Mail, Upload, Ticket, MessageSquare, Store, Compass, QrCode, X, LogOut, Shield, AlertTriangle } from "lucide-react";
-import { createBrowserClient } from "@supabase/ssr";
+import {
+  User,
+  Phone,
+  MapPin,
+  Mail,
+  Upload,
+  Ticket,
+  MessageSquare,
+  Store,
+  Compass,
+  QrCode,
+  X,
+  LogOut,
+  Shield,
+  AlertTriangle,
+} from "lucide-react";
+import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { getRoleLabel } from "@/lib/utils/role-mapper";
+import {
+  BOOKING_STATUS,
+  DISPUTE_STATUS,
+  GUIDE_REQUEST_STATUS,
+  GUIDE_REQUEST_STATUS_LABEL,
+  USER_ROLE,
+  getBookingStatusLabel,
+  normalizeGuideRequestStatus,
+} from "@/lib/constants/domain";
 
 export default function ProfilePage() {
   const router = useRouter();
-  const { user, updateAvatar, logout } = useAuth();
-  const { storeOrders, guideRequests, disputes, payGuideRequest } = useBooking();
+  const { user, isLoaded, updateAvatar, logout } = useAuth();
+  const { storeOrders, guideRequests, disputes, payGuideRequest, refreshBookings } = useBooking();
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const [payingReqId, setPayingReqId] = React.useState<string | null>(null);
   const [isUploading, setIsUploading] = React.useState(false);
   const [isLogoutModalOpen, setIsLogoutModalOpen] = React.useState(false);
 
-  const supabase = createBrowserClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!);
+  const supabase = React.useMemo(() => getSupabaseBrowserClient(), []);
+
+  React.useEffect(() => {
+    if (user) {
+      refreshBookings();
+    }
+  }, [user, refreshBookings]);
+
+  if (!isLoaded) {
+    return (
+      <main className="min-h-screen bg-[#f4f2eb] pt-32 px-4 text-center text-stone-900">
+        <Navbar />
+        <p className="font-mono text-xs text-stone-500 mt-12">Memuat profil...</p>
+      </main>
+    );
+  }
 
   if (!user) {
     return (
@@ -36,14 +75,14 @@ export default function ProfilePage() {
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || !supabase) return;
     setIsUploading(true);
-    const fileExt = file.name.split('.').pop();
+    const fileExt = file.name.split(".").pop();
     const fileName = `${user.id}-${Date.now()}.${fileExt}`;
     const filePath = `avatars/${fileName}`;
-    const { error: uploadError } = await supabase.storage.from('gamtara-storage').upload(filePath, file);
+    const { error: uploadError } = await supabase.storage.from("gamtara-storage").upload(filePath, file);
     if (uploadError) { alert("Gagal mengunggah foto: " + uploadError.message); setIsUploading(false); return; }
-    const { data: { publicUrl } } = supabase.storage.from('gamtara-storage').getPublicUrl(filePath);
+    const { data: { publicUrl } } = supabase.storage.from("gamtara-storage").getPublicUrl(filePath);
     await updateAvatar(publicUrl);
     setIsUploading(false);
   };
@@ -54,23 +93,31 @@ export default function ProfilePage() {
     router.push("/");
   };
 
-  const handleConfirmPayGuide = () => {
+  const handleConfirmPayGuide = async () => {
     if (!payingReqId) return;
-    payGuideRequest(payingReqId);
+    await payGuideRequest(payingReqId);
     setPayingReqId(null);
     alert("Pembayaran Pemandu Berhasil! Sesi Room Chat Telah Terbuka.");
   };
 
-  const myDisputes = disputes.filter((d: any) => d.clientName === user.name && d.status === "DISETUJUI");
-  const activeOrders = storeOrders.filter((o: any) => o.status === "PAID" || o.status === "IN_USE" || o.status === "OVERDUE");
-  const completedOrders = storeOrders.filter((o: any) => o.status === "COMPLETED");
-  const disputeOrders = storeOrders.filter((o: any) => o.status === "DISPUTE_UNPAID");
+  const myDisputes = disputes.filter(
+    (d) =>
+      d.clientName === user.name &&
+      (d.status === DISPUTE_STATUS.APPROVED || d.status === "DISETUJUI")
+  );
+  const activeOrders = storeOrders.filter(
+    (o) =>
+      o.status === BOOKING_STATUS.PAID ||
+      o.status === BOOKING_STATUS.IN_USE ||
+      o.status === BOOKING_STATUS.OVERDUE
+  );
+  const completedOrders = storeOrders.filter((o) => o.status === BOOKING_STATUS.COMPLETED);
+  const disputeOrders = storeOrders.filter((o) => o.status === BOOKING_STATUS.DISPUTE_UNPAID);
 
   return (
     <main className="min-h-screen bg-[#f4f2eb] pt-32 pb-32 px-4 sm:px-10 text-stone-900 font-sans">
       <Navbar />
       <div className="max-w-5xl mx-auto space-y-8">
-        
         <div className="border-b border-stone-300 pb-6 flex justify-between items-end">
           <div>
             <span className="font-mono text-xs text-[#1d3a28] font-bold uppercase">// OTORISASI AKUN AKTIF</span>
@@ -86,9 +133,9 @@ export default function ProfilePage() {
             <AlertTriangle className="w-8 h-8 text-rose-600 shrink-0" />
             <div>
               <h3 className="font-extrabold text-rose-800 text-lg mb-1">Tagihan Ganti Rugi Kerusakan Alat</h3>
-              <p className="text-sm text-rose-700 mb-3">SuperAdmin telah menyetujui klaim kerusakan alat dari pihak toko. Dana deposit Anda akan dipotong, atau Anda diwajibkan membayar tagihan berikut:</p>
+              <p className="text-sm text-rose-700 mb-3">SuperAdmin telah menyetujui klaim kerusakan alat dari pihak toko. Anda diwajibkan menyelesaikan tagihan berikut:</p>
               <ul className="space-y-2">
-                {myDisputes.map((d: any) => (
+                {myDisputes.map((d) => (
                   <li key={d.id} className="text-xs font-mono bg-white p-3 rounded border border-rose-200">
                     <strong>{d.itemName}</strong> ({d.ownerName}) — Tagihan: <span className="text-rose-600 font-bold">Rp {d.claimAmount.toLocaleString("id-ID")}</span>
                   </li>
@@ -117,14 +164,14 @@ export default function ProfilePage() {
 
             <div className="pt-4 border-t border-stone-200 text-left text-xs space-y-2 font-sans">
               <p className="text-stone-700 flex items-center gap-2"><Mail className="w-3.5 h-3.5 text-[#1d3a28]" /> {user.email}</p>
-              <p className="text-stone-700 flex items-center gap-2"><Phone className="w-3.5 h-3.5 text-[#1d3a28]" /> {user.phone}</p>
-              <p className="text-stone-700 flex items-center gap-2"><MapPin className="w-3.5 h-3.5 text-[#1d3a28]" /> Asal: {user.origin}</p>
+              <p className="text-stone-700 flex items-center gap-2"><Phone className="w-3.5 h-3.5 text-[#1d3a28]" /> {user.phone || "-"}</p>
+              <p className="text-stone-700 flex items-center gap-2"><MapPin className="w-3.5 h-3.5 text-[#1d3a28]" /> Asal: {user.origin || "-"}</p>
               <p className="text-stone-700 flex items-center gap-2"><User className="w-3.5 h-3.5 text-[#1d3a28]" /> Gender: {user.gender}</p>
             </div>
           </div>
 
           <div className="md:col-span-8 space-y-6">
-            {user.role === "customer" && (
+            {user.role === USER_ROLE.CUSTOMER && (
               <>
                 <div className="bg-white border border-stone-300 rounded-sm p-6 space-y-6">
                   <h3 className="font-bold text-xs font-mono uppercase tracking-wider text-stone-800 border-b border-stone-200 pb-3 flex items-center gap-2">
@@ -133,19 +180,19 @@ export default function ProfilePage() {
 
                   <div>
                     <h4 className="font-bold text-xs text-[#1d3a28] mb-3">PESANAN AKTIF (LUNAS / DIGUNAKAN)</h4>
-                    {activeOrders.length === 0 ? <p className="text-xs text-stone-500 font-mono">Tidak ada pesanan aktif.</p> : activeOrders.map((ord: any) => (
+                    {activeOrders.length === 0 ? <p className="text-xs text-stone-500 font-mono">Tidak ada pesanan aktif.</p> : activeOrders.map((ord) => (
                       <div key={ord.orderId} className="p-4 bg-[#f4f2eb] border border-stone-300 rounded-sm space-y-2 text-xs mb-3">
                         <div className="flex justify-between items-center border-b border-stone-300 pb-2">
                           <span className="font-mono font-bold text-[#1d3a28]">{ord.orderId} — {ord.ownerName}</span>
-                          <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold uppercase">{ord.status}</span>
+                          <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold uppercase">{getBookingStatusLabel(ord.status)}</span>
                         </div>
-                        <p className="text-stone-600"><strong>Item:</strong> {ord.items.map((i: any) => i.name).join(", ")}</p>
+                        <p className="text-stone-600"><strong>Item:</strong> {ord.items.map((i) => i.name).join(", ")}</p>
                         <p className="text-stone-600 font-mono"><strong>Jadwal:</strong> {ord.startDate} s/d {ord.endDate}</p>
                         <div className="flex justify-between items-center pt-2 gap-2">
                           <span className="font-bold text-[#1d3a28] font-mono">Total: Rp {ord.totalPrice.toLocaleString("id-ID")}</span>
                           <div className="flex gap-2">
                             <Link href={`/chat/${ord.orderId}`} className="px-3 py-1.5 bg-white border border-stone-800 text-stone-900 text-[11px] font-bold uppercase rounded-sm flex items-center gap-1"><MessageSquare className="w-3 h-3" /> Chat Toko</Link>
-                            <Link href="/ticket/TRX-GAMTARA-7890" className="px-3 py-1.5 bg-[#1d3a28] text-white text-[11px] font-bold uppercase rounded-sm flex items-center gap-1"><Ticket className="w-3 h-3" /> Tiket QR</Link>
+                            <Link href={`/ticket/${ord.orderId}`} className="px-3 py-1.5 bg-[#1d3a28] text-white text-[11px] font-bold uppercase rounded-sm flex items-center gap-1"><Ticket className="w-3 h-3" /> Tiket QR</Link>
                           </div>
                         </div>
                       </div>
@@ -154,13 +201,13 @@ export default function ProfilePage() {
 
                   <div>
                     <h4 className="font-bold text-xs text-stone-600 mb-3">PESANAN SELESAI</h4>
-                    {completedOrders.length === 0 ? <p className="text-xs text-stone-500 font-mono">Tidak ada pesanan selesai.</p> : completedOrders.map((ord: any) => (
-                      <div key={ord.orderId} className="p-4 bg-stone-100 border border-stone-200 rounded-sm space-y-2 text-xs mb-3 opacity-75">
+                    {completedOrders.length === 0 ? <p className="text-xs text-stone-500 font-mono">Tidak ada pesanan selesai.</p> : completedOrders.map((ord) => (
+                      <div key={ord.orderId} className="p-4 bg-stone-100 border border-stone-200 rounded-sm space-y-2 text-xs mb-3 opacity-80">
                         <div className="flex justify-between items-center border-b border-stone-200 pb-2">
                           <span className="font-mono font-bold text-stone-600">{ord.orderId} — {ord.ownerName}</span>
-                          <span className="px-2 py-0.5 bg-stone-200 text-stone-600 text-[10px] font-bold uppercase">{ord.status}</span>
+                          <span className="px-2 py-0.5 bg-stone-200 text-stone-600 text-[10px] font-bold uppercase">{getBookingStatusLabel(ord.status)}</span>
                         </div>
-                        <p className="text-stone-500"><strong>Item:</strong> {ord.items.map((i: any) => i.name).join(", ")}</p>
+                        <p className="text-stone-500"><strong>Item:</strong> {ord.items.map((i) => i.name).join(", ")}</p>
                       </div>
                     ))}
                   </div>
@@ -168,13 +215,13 @@ export default function ProfilePage() {
                   {disputeOrders.length > 0 && (
                     <div>
                       <h4 className="font-bold text-xs text-rose-600 mb-3">PESANAN DALAM SENGKETA</h4>
-                      {disputeOrders.map((ord: any) => (
+                      {disputeOrders.map((ord) => (
                         <div key={ord.orderId} className="p-4 bg-rose-50 border border-rose-200 rounded-sm space-y-2 text-xs mb-3">
                           <div className="flex justify-between items-center border-b border-rose-200 pb-2">
                             <span className="font-mono font-bold text-rose-700">{ord.orderId} — {ord.ownerName}</span>
-                            <span className="px-2 py-0.5 bg-rose-200 text-rose-800 text-[10px] font-bold uppercase">{ord.status}</span>
+                            <span className="px-2 py-0.5 bg-rose-200 text-rose-800 text-[10px] font-bold uppercase">{getBookingStatusLabel(ord.status)}</span>
                           </div>
-                          <p className="text-rose-700"><strong>Item:</strong> {ord.items.map((i: any) => i.name).join(", ")}</p>
+                          <p className="text-rose-700"><strong>Item:</strong> {ord.items.map((i) => i.name).join(", ")}</p>
                         </div>
                       ))}
                     </div>
@@ -185,30 +232,50 @@ export default function ProfilePage() {
                   <h3 className="font-bold text-xs font-mono uppercase tracking-wider text-stone-800 border-b border-stone-200 pb-3 flex items-center gap-2">
                     <Compass className="w-4 h-4 text-[#1d3a28]" /> Riwayat Permintaan Pemandu Wisata
                   </h3>
-                  {guideRequests.length === 0 ? <p className="text-xs text-stone-500 font-mono py-2">Belum ada permintaan pemandu dikirim.</p> : guideRequests.map((req: any) => (
-                    <div key={req.id} className="p-4 bg-[#f4f2eb] border border-stone-300 rounded-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 text-xs">
-                      <div>
-                        <p className="font-bold text-sm text-stone-900">{req.guideName} ({req.selectedDestination})</p>
-                        <p className="text-stone-500 font-mono">Tarif: Rp {req.price.toLocaleString("id-ID")} / hari</p>
-                        <span className="inline-block mt-1 px-2 py-0.5 bg-amber-100 text-amber-800 font-mono text-[10px] font-bold uppercase">STATUS: {req.status}</span>
+                  {guideRequests.length === 0 ? <p className="text-xs text-stone-500 font-mono py-2">Belum ada permintaan pemandu dikirim.</p> : guideRequests.map((req) => {
+                    const normalized = normalizeGuideRequestStatus(req.status);
+                    return (
+                      <div key={req.id} className="p-4 bg-[#f4f2eb] border border-stone-300 rounded-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 text-xs">
+                        <div>
+                          <p className="font-bold text-sm text-stone-900">{req.guideName} ({req.selectedDestination})</p>
+                          <p className="text-stone-500 font-mono">Jadwal: {req.tourDate} • Tarif: Rp {req.price.toLocaleString("id-ID")} / hari</p>
+                          <span className="inline-block mt-1 px-2 py-0.5 bg-amber-100 text-amber-800 font-mono text-[10px] font-bold uppercase">STATUS: {GUIDE_REQUEST_STATUS_LABEL[normalized]}</span>
+                        </div>
+                        <div className="flex gap-2">
+                          {normalized === GUIDE_REQUEST_STATUS.APPROVED && (
+                            <button onClick={() => setPayingReqId(req.id)} className="px-4 py-2 bg-[#1d3a28] text-white text-xs font-bold uppercase font-mono rounded-sm flex items-center gap-1.5 cursor-pointer">
+                              <QrCode className="w-3.5 h-3.5 text-[#c5922e]" /> Bayar QRIS Sekarang
+                            </button>
+                          )}
+                          {(normalized === GUIDE_REQUEST_STATUS.PAID || normalized === GUIDE_REQUEST_STATUS.COMPLETED) && (
+                            <Link href={`/chat/${req.id}`} className="px-4 py-2 bg-[#1d3a28] hover:bg-[#152a1b] text-white text-xs font-bold uppercase rounded-sm flex items-center gap-1.5">
+                              <MessageSquare className="w-3.5 h-3.5" /> Buka Room Chat
+                            </Link>
+                          )}
+                        </div>
                       </div>
-                      <div className="flex gap-2">
-                        {req.status === "DISETUJUI" && <button onClick={() => setPayingReqId(req.id)} className="px-4 py-2 bg-[#1d3a28] text-white text-xs font-bold uppercase font-mono rounded-sm flex items-center gap-1.5 cursor-pointer"><QrCode className="w-3.5 h-3.5 text-[#c5922e]" /> Bayar QRIS Sekarang</button>}
-                        {req.status === "LUNAS" && <Link href={`/chat/${req.id}`} className="px-4 py-2 bg-[#1d3a28] hover:bg-[#152a1b] text-white text-xs font-bold uppercase rounded-sm flex items-center gap-1.5"><MessageSquare className="w-3.5 h-3.5" /> Buka Room Chat</Link>}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </>
             )}
 
-            {/* FIX: Gunakan "vendor" */}
-            {user.role === "vendor" && (
+            {user.role === USER_ROLE.VENDOR && (
               <div className="bg-white border border-stone-300 rounded-sm p-8 text-center space-y-4">
-                <h3 className="text-base font-extrabold">Portal Operasional Penyedia</h3>
-                <p className="text-xs text-stone-600">Kelola pesanan masuk, verifikasi foto alat sebelum/sesudah, dan konfirmasi jadwal klien di Dashboard Penyedia.</p>
+                <h3 className="text-base font-extrabold">Portal Operasional Penyedia Alat</h3>
+                <p className="text-xs text-stone-600">Kelola pesanan masuk, verifikasi foto alat sebelum/sesudah, dan katalog alat Anda di Dashboard Penyedia.</p>
                 <Link href="/vendor/pemilik" className="inline-block px-6 py-3 bg-[#1d3a28] text-white text-xs font-bold font-mono uppercase tracking-wider rounded-sm">
-                  Buka Dashboard Operasional Mitra
+                  Buka Dashboard Penyedia Alat
+                </Link>
+              </div>
+            )}
+
+            {user.role === USER_ROLE.GUIDE && (
+              <div className="bg-white border border-stone-300 rounded-sm p-8 text-center space-y-4">
+                <h3 className="text-base font-extrabold">Portal Operasional Pemandu Wisata</h3>
+                <p className="text-xs text-stone-600">Kelola permintaan dampingan wisatawan, jadwal perjalanan, dan profil pemandu Anda.</p>
+                <Link href="/vendor/pemandu" className="inline-block px-6 py-3 bg-[#1d3a28] text-white text-xs font-bold font-mono uppercase tracking-wider rounded-sm">
+                  Buka Dashboard Pemandu Wisata
                 </Link>
               </div>
             )}

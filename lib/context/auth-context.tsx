@@ -1,11 +1,19 @@
-﻿"use client";
+"use client";
 
 import * as React from "react";
-import { createBrowserClient } from "@supabase/ssr";
 import { Toast, ToastType } from "@/components/ui/toast";
+import {
+  ACCOUNT_STATUS,
+  USER_ROLE,
+  type AccountStatus,
+  type UserRole,
+} from "@/lib/constants/domain";
+import {
+  getSupabaseBrowserClient,
+  isSupabaseConfigured,
+} from "@/lib/supabase/client";
 
-export type UserRole = "customer" | "vendor" | "admin";
-export type AccountStatus = "ACTIVE" | "SUSPENDED" | "PENDING_APPROVAL";
+export type { AccountStatus, UserRole };
 
 export interface UserProfile {
   id: string;
@@ -29,6 +37,8 @@ interface AuthContextType {
   register: (profile: any, pass: string) => Promise<boolean>;
   updateAvatar: (avatarUrl: string) => Promise<void>;
   approveMitra: (userId: string) => Promise<void>;
+  updateUserStatus: (userId: string, status: AccountStatus) => Promise<void>;
+  refreshUsers: () => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -37,7 +47,7 @@ const AuthContext = React.createContext<AuthContextType | undefined>(undefined);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = React.useState<UserProfile | null>(null);
   const [registeredUsers, setRegisteredUsers] = React.useState<UserProfile[]>([]);
-  const [isLoaded, setIsLoaded] = React.useState(false);
+  const [isLoaded, setIsLoaded] = React.useState(() => !isSupabaseConfigured());
   
   const [toastMsg, setToastMsg] = React.useState("");
   const [toastType, setToastType] = React.useState<ToastType>("info");
@@ -47,21 +57,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setToastMsg(msg); setToastType(type); setIsToastVisible(true);
   };
 
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
-  const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
-  const supabase = createBrowserClient(supabaseUrl, supabaseKey);
+  const supabase = React.useMemo(() => getSupabaseBrowserClient(), []);
 
-  const fetchProfile = async (userId: string, email: string) => {
-    if (!supabaseUrl) return;
+  const fetchProfile = async (userId: string, email: string): Promise<UserProfile | null> => {
+    if (!supabase) return null;
     const { data, error } = await supabase.from("profiles").select("*").eq("id", userId).single();
     
     if (error) {
       console.error("Gagal menarik profil:", error);
-      return;
+      return null;
     }
 
     if (data) {
-      setUser({
+      const mappedProfile: UserProfile = {
         id: data.id, 
         nik: data.nik || "",
         name: data.full_name, 
@@ -73,13 +81,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         role: data.role as UserRole, 
         status: data.status as AccountStatus,
         avatar: data.avatar_url || "",
-      });
+      };
+      setUser(mappedProfile);
+      return mappedProfile;
     }
+    return null;
   };
 
-  const fetchAllUsers = async () => {
-    if (!supabaseUrl) return;
-    const { data } = await supabase.from("profiles").select("*");
+  const fetchAllUsers = React.useCallback(async () => {
+    if (!supabase) return;
+    const { data } = await supabase.from("profiles").select("*").order("created_at", { ascending: false });
     if (data) {
       setRegisteredUsers(data.map((d: any) => ({
         id: d.id, nik: d.nik || "", name: d.full_name, email: d.email || "", phone: d.phone || "",
@@ -87,28 +98,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         role: d.role as UserRole, status: d.status as AccountStatus, avatar: d.avatar_url || ""
       })));
     }
-  };
+  }, [supabase]);
 
   React.useEffect(() => {
-    if (!supabaseUrl) { setIsLoaded(true); return; }
+    if (!supabase || !isSupabaseConfigured()) return;
     const checkSession = async () => {
       const { data: { session } } = await supabase.auth.getSession();
       if (session?.user) {
-        await fetchProfile(session.user.id, session.user.email!);
-        if (session.user.email === "admin.gamtara@gmail.com") await fetchAllUsers();
+        const profile = await fetchProfile(session.user.id, session.user.email || "");
+        if (profile?.role === USER_ROLE.ADMIN) await fetchAllUsers();
       }
       setIsLoaded(true);
     };
     checkSession();
-  }, [supabase, supabaseUrl]);
+  }, [supabase]);
 
   const login = async (email: string, pass: string) => {
-    if (!supabaseUrl) { showToast("Koneksi Database Belum Diatur", "error"); return false; }
+    if (!supabase) { showToast("Koneksi Database Belum Diatur", "error"); return false; }
     const { data, error } = await supabase.auth.signInWithPassword({ email, password: pass });
     if (error) { showToast(error.message, "error"); return false; }
     if (data.user) {
-      await fetchProfile(data.user.id, data.user.email!);
-      if (email === "admin.gamtara@gmail.com") await fetchAllUsers();
+      const profile = await fetchProfile(data.user.id, data.user.email || email);
+      if (profile?.role === USER_ROLE.ADMIN) await fetchAllUsers();
       showToast("Berhasil Masuk!", "success");
       return true;
     }
@@ -116,56 +127,117 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const register = async (profileData: any, pass: string) => {
-    if (!supabaseUrl) { showToast("Koneksi Database Belum Diatur", "error"); return false; }
+    if (!supabase) { showToast("Koneksi Database Belum Diatur", "error"); return false; }
     
-    const { data: authData, error: authError } = await supabase.auth.signUp({ email: profileData.email, password: pass });
+    const { data: authData, error: authError } = await supabase.auth.signUp({
+      email: profileData.email,
+      password: pass,
+      options: {
+        data: {
+          full_name: profileData.name,
+          nik: profileData.nik,
+          phone: profileData.phone,
+          origin: profileData.origin || "",
+          address: profileData.address || "",
+          gender: profileData.gender || "Laki-laki",
+          role: profileData.role,
+          store_name: profileData.storeName || "",
+        },
+      },
+    });
     if (authError) { showToast(authError.message, "error"); return false; }
 
     if (authData.user) {
-      const initialStatus = profileData.role === "customer" ? "ACTIVE" : "PENDING_APPROVAL";
+      if (!authData.session) {
+        showToast("Akun dibuat! Silakan cek email untuk verifikasi lalu masuk.", "info");
+        return true;
+      }
+
+      const initialStatus =
+        profileData.role === USER_ROLE.CUSTOMER
+          ? ACCOUNT_STATUS.ACTIVE
+          : ACCOUNT_STATUS.PENDING_APPROVAL;
       
-      const { error: profileError } = await supabase.from("profiles").insert([{
-        id: authData.user.id, nik: profileData.nik, email: profileData.email, full_name: profileData.name, 
-        phone: profileData.phone, origin: profileData.origin, address: profileData.address, 
-        gender: profileData.gender, role: profileData.role, status: initialStatus
-      }]);
+      const { error: profileError } = await supabase.from("profiles").upsert([{
+        id: authData.user.id,
+        nik: profileData.nik,
+        email: profileData.email,
+        full_name: profileData.name,
+        phone: profileData.phone,
+        origin: profileData.origin || "",
+        address: profileData.address || "",
+        gender: profileData.gender || "Laki-laki",
+        role: profileData.role,
+        status: initialStatus,
+      }], { onConflict: "id" });
 
       if (profileError) { showToast("Gagal menyimpan profil: " + profileError.message, "error"); return false; }
 
-      if (profileData.role === "vendor") {
-        await supabase.from("stores").insert([{ owner_id: authData.user.id, store_name: profileData.storeName, lat: 0.7893, lng: 127.3871 }]);
+      if (profileData.role === USER_ROLE.VENDOR) {
+        const { error: storeError } = await supabase.from("stores").insert([{
+          owner_id: authData.user.id,
+          store_name: profileData.storeName,
+          location: profileData.origin || "Ternate",
+          lat: 0.7893,
+          lng: 127.3871,
+        }]);
+        if (storeError) {
+          showToast("Profil tersimpan, namun gagal membuat toko: " + storeError.message, "error");
+          return false;
+        }
+      }
+
+      if (profileData.role === USER_ROLE.GUIDE) {
+        const { error: guideError } = await supabase.from("guide_profiles").insert([{
+          profile_id: authData.user.id,
+          languages: profileData.guideLanguages || "Bahasa Indonesia",
+          specialty_spots: [profileData.guideSpot || "Pantai Sulamadaha"],
+          rate_per_day: Number(profileData.guideRate) || 150000,
+          availability_status: "available",
+        }]);
+        if (guideError) {
+          showToast("Profil tersimpan, namun gagal membuat profil pemandu: " + guideError.message, "error");
+          return false;
+        }
       }
 
       await fetchProfile(authData.user.id, profileData.email);
-      showToast(initialStatus === "PENDING_APPROVAL" ? "Pendaftaran Mitra Berhasil! Tunggu verifikasi Admin." : "Pendaftaran Berhasil!", "success");
+      showToast(initialStatus === ACCOUNT_STATUS.PENDING_APPROVAL ? "Pendaftaran Mitra Berhasil! Tunggu verifikasi Admin." : "Pendaftaran Berhasil!", "success");
       return true;
     }
     return false;
   };
 
   const updateAvatar = async (avatarUrl: string) => {
-    if (!user || !supabaseUrl) return;
+    if (!user || !supabase) return;
     await supabase.from("profiles").update({ avatar_url: avatarUrl }).eq("id", user.id);
     setUser((prev) => prev ? { ...prev, avatar: avatarUrl } : null);
     showToast("Foto profil diperbarui!", "success");
   };
 
   const approveMitra = async (userId: string) => {
-    if (!supabaseUrl) return;
-    await supabase.from("profiles").update({ status: "ACTIVE" }).eq("id", userId);
+    if (!supabase) return;
+    await supabase.from("profiles").update({ status: ACCOUNT_STATUS.ACTIVE }).eq("id", userId);
     await fetchAllUsers();
     showToast("Mitra berhasil disetujui!", "success");
   };
 
+  const updateUserStatus = async (userId: string, status: AccountStatus) => {
+    if (!supabase) return;
+    await supabase.from("profiles").update({ status }).eq("id", userId);
+    await fetchAllUsers();
+    showToast(`Status akun diperbarui menjadi ${status}`, "info");
+  };
+
   const logout = async () => {
-    if (!supabaseUrl) return;
+    if (!supabase) return;
     await supabase.auth.signOut();
     setUser(null);
     showToast("Berhasil Keluar", "info");
   };
 
   return (
-    <AuthContext.Provider value={{ user, registeredUsers, isLoaded, login, register, updateAvatar, approveMitra, logout }}>
+    <AuthContext.Provider value={{ user, registeredUsers, isLoaded, login, register, updateAvatar, approveMitra, updateUserStatus, refreshUsers: fetchAllUsers, logout }}>
       {children}
       <Toast message={toastMsg} type={toastType} isVisible={isToastVisible} onClose={() => setIsToastVisible(false)} />
     </AuthContext.Provider>

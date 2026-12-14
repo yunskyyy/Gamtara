@@ -1,18 +1,18 @@
-﻿"use client";
+"use client";
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { Navbar } from "@/components/features/landing/navbar";
 import { useBooking } from "@/lib/context/booking-context";
 import { useAuth } from "@/lib/context/auth-context";
-import { QrCode, CheckCircle2, Calendar, MapPin, Truck, Store, AlertTriangle } from "lucide-react";
+import { QrCode, CheckCircle2, Calendar, MapPin, Truck, Store, AlertTriangle, X } from "lucide-react";
 import { lockToolStock } from "@/services/tourism-service";
 import { calculateDistanceKm, TERNATE_CENTER_LAT, TERNATE_CENTER_LNG } from "@/lib/utils/geo-utils";
 
 export default function CheckoutPage() {
   const router = useRouter();
   const { user } = useAuth();
-  const { selectedTools, totalPrice, completeCheckout } = useBooking();
+  const { selectedTools, removeToolsByIds, refreshBookings } = useBooking();
   
   const today = new Date().toISOString().split('T')[0];
   const [startDate, setStartDate] = React.useState(today);
@@ -37,8 +37,9 @@ export default function CheckoutPage() {
   const totalDays = React.useMemo(() => {
     const start = new Date(startDate);
     const end = new Date(endDate);
-    const diffDays = Math.ceil(Math.abs(end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)); 
-    return diffDays + 1; 
+    if (end < start) return 1;
+    const diffDays = Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24));
+    return diffDays + 1;
   }, [startDate, endDate]);
 
   const groupedOrders = React.useMemo(() => {
@@ -70,18 +71,53 @@ export default function CheckoutPage() {
     }
   };
 
-  const handleSimulatePayment = (vendorName: string) => {
+  const handleSimulatePayment = async (vendorName: string) => {
+    const items = groupedOrders[vendorName];
+    if (!items || items.length === 0) return;
+
     setIsPaid(true);
-    setTimeout(() => {
+    const deliveryType = deliveryOptions[vendorName] || "pickup";
+    const storeId = items[0].vendorId;
+    const productIds = items.map((i) => i.id);
+
+    try {
+      const res = await fetch("/api/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          storeId,
+          productIds,
+          startDate,
+          endDate,
+          deliveryType,
+          meetingPoint,
+          userLat: userGeo.lat,
+          userLng: userGeo.lng,
+        }),
+      });
+      const result = await res.json();
+      if (!res.ok || !result.success) {
+        alert(result.message || "Gagal menyelesaikan pesanan.");
+        setIsPaid(false);
+        return;
+      }
+
+      const remainingVendors = Object.keys(groupedOrders).filter(
+        (v) => v !== vendorName && !paidVendors.includes(v)
+      );
       setPaidVendors((prev) => [...prev, vendorName]);
+      removeToolsByIds(productIds);
       setPayingVendor(null);
       setIsPaid(false);
-      
-      if (paidVendors.length + 1 === Object.keys(groupedOrders).length) {
-        completeCheckout(startDate, endDate, user?.name || getRoleLabel("customer", "transaction"), user?.id || "", totalDays);
+
+      if (remainingVendors.length === 0) {
+        await refreshBookings();
         router.push("/profile");
       }
-    }, 1500);
+    } catch {
+      alert("Terjadi gangguan jaringan saat memproses pembayaran.");
+      setIsPaid(false);
+    }
   };
 
   if (selectedTools.length === 0) {
@@ -115,7 +151,17 @@ export default function CheckoutPage() {
               <div className="grid grid-cols-2 gap-4 text-xs font-mono">
                 <div>
                   <label className="block text-stone-500 mb-1">Mulai Sewa</label>
-                  <input type="date" min={today} value={startDate} onChange={(e) => setStartDate(e.target.value)} className="w-full p-2.5 bg-[#f4f2eb] border border-stone-300 rounded-none" />
+                  <input
+                    type="date"
+                    min={today}
+                    value={startDate}
+                    onChange={(e) => {
+                      const nextStart = e.target.value;
+                      setStartDate(nextStart);
+                      if (endDate < nextStart) setEndDate(nextStart);
+                    }}
+                    className="w-full p-2.5 bg-[#f4f2eb] border border-stone-300 rounded-none"
+                  />
                 </div>
                 <div>
                   <label className="block text-stone-500 mb-1">Selesai Sewa</label>
@@ -216,7 +262,8 @@ export default function CheckoutPage() {
 
         {payingVendor && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/80 backdrop-blur-sm">
-            <div className="bg-[#f4f2eb] p-8 rounded-none max-w-sm w-full text-center border border-stone-300 shadow-2xl space-y-6">
+            <div className="relative bg-[#f4f2eb] p-8 rounded-none max-w-sm w-full text-center border border-stone-300 shadow-2xl space-y-6">
+              <button onClick={() => setPayingVendor(null)} disabled={isPaid} className="absolute top-3 right-3 p-1.5 text-stone-500 hover:text-stone-900 cursor-pointer disabled:opacity-40"><X className="w-4 h-4" /></button>
               <div className="bg-amber-100 text-amber-800 p-2 text-[10px] font-bold uppercase border border-amber-300">Stok Terkunci Selama 15 Menit</div>
               <h3 className="font-extrabold text-base text-stone-900 uppercase font-mono">PEMBAYARAN QRIS</h3>
               <p className="text-sm font-bold text-[#1d3a28]">{payingVendor}</p>

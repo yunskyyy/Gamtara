@@ -1,9 +1,19 @@
-﻿/**
+/**
  * GAMTARA ROLE NOMENCLATURE MAPPER
  * Single Source of Truth untuk penamaan peran berdasarkan konteks UI.
  */
 
-export type DbRoleEnum = "customer" | "vendor" | "guide" | "admin" | "user" | "pengguna" | "penyedia" | "pemandu";
+import { USER_ROLE } from "@/lib/constants/domain";
+
+export type DbRoleEnum =
+  | typeof USER_ROLE.CUSTOMER
+  | typeof USER_ROLE.VENDOR
+  | typeof USER_ROLE.GUIDE
+  | typeof USER_ROLE.ADMIN
+  | "user"
+  | "pengguna"
+  | "penyedia"
+  | "pemandu";
 export type UIContext = "public" | "transaction";
 
 // Dictionary Standar Nomenklatur

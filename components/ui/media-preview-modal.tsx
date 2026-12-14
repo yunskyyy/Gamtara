@@ -1,9 +1,14 @@
-﻿"use client";
+"use client";
 
 import * as React from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { X, Check } from "lucide-react";
 import { useBooking } from "@/lib/context/booking-context";
+import { useAuth } from "@/lib/context/auth-context";
+import { AuthPromptModal } from "@/components/ui/auth-prompt-modal";
+import { AuthModal } from "@/components/features/auth/auth-modal";
+import { USER_ROLE } from "@/lib/constants/domain";
+import { TERNATE_CENTER_LAT, TERNATE_CENTER_LNG } from "@/lib/utils/geo-utils";
 
 export interface PreviewData {
   type: "tool" | "guide";
@@ -13,6 +18,9 @@ export interface PreviewData {
   img: string;
   ownerName?: string;
   vendorId?: string;
+  lat?: number;
+  lng?: number;
+  stock?: number;
   categoryOrLang?: string;
   rating?: string | number;
   desc?: string;
@@ -24,12 +32,38 @@ interface ModalProps {
 }
 
 export function MediaPreviewModal({ data, onClose }: ModalProps) {
+  const { user } = useAuth();
   const { selectedTools, toggleTool } = useBooking();
+  const [isPromptOpen, setIsPromptOpen] = React.useState(false);
+  const [isAuthOpen, setIsAuthOpen] = React.useState(false);
 
   if (!data) return null;
 
   const isTool = data.type === "tool";
   const isToolSelected = isTool && selectedTools.some((t) => t.id === data.id);
+  const isOutOfStock = isTool && typeof data.stock === "number" && data.stock <= 0;
+
+  const handleSelect = () => {
+    if (!user) {
+      setIsPromptOpen(true);
+      return;
+    }
+    if (user.role !== USER_ROLE.CUSTOMER) {
+      alert("Hanya akun Wisatawan yang dapat menyewa peralatan.");
+      return;
+    }
+    if (isOutOfStock) return;
+    toggleTool({
+      id: data.id,
+      name: data.name,
+      price: data.price,
+      ownerName: data.ownerName || "Mitra GAMTARA",
+      img: data.img,
+      vendorId: data.vendorId || "v-default",
+      lat: data.lat ?? TERNATE_CENTER_LAT,
+      lng: data.lng ?? TERNATE_CENTER_LNG,
+    });
+  };
 
   return (
     <AnimatePresence>
@@ -58,17 +92,24 @@ export function MediaPreviewModal({ data, onClose }: ModalProps) {
 
             {isTool && (
               <button
-                onClick={() => toggleTool({ id: data.id, name: data.name, price: data.price, ownerName: data.ownerName || "Toko Gamalama Outdoor", img: data.img, vendorId: data.vendorId || "v-default", lat: 0, lng: 0 })}
-                className={`w-full py-3.5 font-bold text-xs uppercase tracking-widest transition-colors cursor-pointer flex items-center justify-center gap-2 border ${
-                  isToolSelected ? "bg-[#1d3a28] text-white border-[#1d3a28]" : "bg-transparent text-stone-900 hover:bg-stone-200 border-stone-900"
+                onClick={handleSelect}
+                disabled={isOutOfStock}
+                className={`w-full py-3.5 font-bold text-xs uppercase tracking-widest transition-colors flex items-center justify-center gap-2 border ${
+                  isOutOfStock
+                    ? "bg-stone-200 text-stone-500 border-stone-300 cursor-not-allowed"
+                    : isToolSelected
+                    ? "bg-[#1d3a28] text-white border-[#1d3a28] cursor-pointer"
+                    : "bg-transparent text-stone-900 hover:bg-stone-200 border-stone-900 cursor-pointer"
                 }`}
               >
-                {isToolSelected ? <><Check className="w-4 h-4" /> TERPILIH DALAM KERANJANG</> : "PILIH ALAT INI"}
+                {isOutOfStock ? "STOK HABIS" : isToolSelected ? <><Check className="w-4 h-4" /> TERPILIH DALAM KERANJANG</> : "PILIH ALAT INI"}
               </button>
             )}
           </div>
         </motion.div>
       </div>
+      <AuthPromptModal isOpen={isPromptOpen} onClose={() => setIsPromptOpen(false)} onOpenAuth={() => setIsAuthOpen(true)} actionText="menyewa peralatan outdoor" />
+      <AuthModal isOpen={isAuthOpen} onClose={() => setIsAuthOpen(false)} />
     </AnimatePresence>
   );
 }

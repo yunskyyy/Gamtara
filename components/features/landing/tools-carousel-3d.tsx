@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import * as React from "react";
 import { motion, PanInfo } from "framer-motion";
@@ -8,6 +8,8 @@ import { useTourism, ToolItem } from "@/lib/context/tourism-context";
 import { useBooking } from "@/lib/context/booking-context";
 import { useAuth } from "@/lib/context/auth-context";
 import { AuthPromptModal } from "@/components/ui/auth-prompt-modal";
+import { AuthModal } from "@/components/features/auth/auth-modal";
+import { USER_ROLE } from "@/lib/constants/domain";
 
 const playfair = Playfair_Display({ subsets: ["latin"], weight: ["900"], style: ["italic"] });
 
@@ -18,6 +20,7 @@ export function ToolsCarousel3D() {
   const [progress, setProgress] = React.useState(0);
   const [isHovered, setIsHovered] = React.useState(false);
   const [isPromptOpen, setIsPromptOpen] = React.useState(false);
+  const [isAuthOpen, setIsAuthOpen] = React.useState(false);
   
   const touchStartRef = React.useRef<number | null>(null);
   const total = tools.length;
@@ -49,6 +52,14 @@ export function ToolsCarousel3D() {
   const handleToolClick = (e: React.MouseEvent, item: ToolItem) => {
     e.stopPropagation();
     if (!user) { setIsPromptOpen(true); return; }
+    if (user.role !== USER_ROLE.CUSTOMER) {
+      alert("Hanya akun Wisatawan yang dapat menyewa peralatan.");
+      return;
+    }
+    if (item.stock <= 0) {
+      alert("Stok alat ini sedang habis.");
+      return;
+    }
     toggleTool({ id: item.id, name: item.name, price: item.price, ownerName: item.ownerName, img: item.img, vendorId: item.vendorId, lat: item.lat, lng: item.lng });
   };
 
@@ -127,7 +138,8 @@ export function ToolsCarousel3D() {
         <button onClick={() => setProgress((prev) => (Math.round(prev) + 1) % total)} className="p-3 rounded-sm bg-stone-800/50 hover:bg-stone-700 text-white transition-colors cursor-pointer border border-stone-600"><ArrowRight className="w-5 h-5" /></button>
       </div>
 
-      <AuthPromptModal isOpen={isPromptOpen} onClose={() => setIsPromptOpen(false)} onOpenAuth={() => {}} actionText="menyewa peralatan outdoor" />
+      <AuthPromptModal isOpen={isPromptOpen} onClose={() => setIsPromptOpen(false)} onOpenAuth={() => setIsAuthOpen(true)} actionText="menyewa peralatan outdoor" />
+      <AuthModal isOpen={isAuthOpen} onClose={() => setIsAuthOpen(false)} />
     </section>
   );
 }

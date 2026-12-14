@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import * as React from "react";
 import { Navbar } from "@/components/features/landing/navbar";
@@ -8,6 +8,8 @@ import { useAuth } from "@/lib/context/auth-context";
 import { useTourism, GuideItem } from "@/lib/context/tourism-context";
 import { MediaPreviewModal, PreviewData } from "@/components/ui/media-preview-modal";
 import { AuthPromptModal } from "@/components/ui/auth-prompt-modal";
+import { AuthModal } from "@/components/features/auth/auth-modal";
+import { GUIDE_REQUEST_STATUS, GUIDE_REQUEST_STATUS_LABEL, USER_ROLE, normalizeGuideRequestStatus } from "@/lib/constants/domain";
 import { CheckCircle2, Clock, MapPin, Send, Eye, X, ListOrdered, Calendar } from "lucide-react";
 
 const specialtySpots = ["Semua Tempat", "Pantai Sulamadaha", "Gunung Gamalama", "Pulau Maitara", "Benteng Tolukko", "Batu Angus", "Danau Ngade"];
@@ -26,26 +28,33 @@ export default function GuidesCatalogPage() {
   
   const [isHistoryOpen, setIsHistoryOpen] = React.useState(false);
   const [isPromptOpen, setIsPromptOpen] = React.useState(false);
+  const [isAuthOpen, setIsAuthOpen] = React.useState(false);
 
   const filtered = guides.filter((g) => selectedSpot === "Semua Tempat" || g.specialtySpots.includes(selectedSpot));
 
   const handleOpenRequest = (guide: GuideItem) => {
     if (!user) { setIsPromptOpen(true); return; }
+    if (user.role !== USER_ROLE.CUSTOMER) {
+      alert("Hanya akun Wisatawan yang dapat memesan pemandu wisata.");
+      return;
+    }
     setRequestTargetGuide(guide);
     setChosenSpot(guide.specialtySpots[0]);
   };
 
-  const handleConfirmRequest = () => {
+  const handleConfirmRequest = async () => {
     if (!requestTargetGuide || !chosenSpot || !chosenDate) return;
-    createGuideRequest(
+    const ok = await createGuideRequest(
       { id: requestTargetGuide.id, name: requestTargetGuide.name, price: requestTargetGuide.price, avatar: requestTargetGuide.avatar }, 
       chosenSpot, 
       user?.name || "Wisatawan", 
-      chosenDate // FIX: Kirim tanggal yang dipilih
+      chosenDate
     );
-    setRequestTargetGuide(null);
-    setChosenSpot("");
-    setIsHistoryOpen(true);
+    if (ok) {
+      setRequestTargetGuide(null);
+      setChosenSpot("");
+      setIsHistoryOpen(true);
+    }
   };
 
   return (
@@ -166,22 +175,25 @@ export default function GuidesCatalogPage() {
               </div>
             ) : (
               <div className="space-y-4 max-h-72 overflow-y-auto pr-2">
-                {guideRequests.map((req: any) => (
+                {guideRequests.map((req) => {
+                  const normalizedStatus = normalizeGuideRequestStatus(req.status);
+                  return (
                   <div key={req.id} className="p-4 bg-white border border-stone-300 flex justify-between items-center rounded-none">
                     <div>
                       <p className="font-extrabold text-stone-900 text-base mb-0.5">{req.guideName}</p>
                       <p className="text-xs text-stone-500 font-mono mb-2">Destinasi: {req.selectedDestination} • Tgl: {req.tourDate}</p>
                       <span className="inline-block px-2.5 py-1 bg-amber-100 text-amber-800 font-mono text-[10px] font-bold uppercase tracking-wider border border-amber-200 rounded-none">
-                        {req.status === "MENUNGGU" ? "Menunggu Konfirmasi" : req.status}
+                        {GUIDE_REQUEST_STATUS_LABEL[normalizedStatus]}
                       </span>
                     </div>
-                    {req.status === "MENUNGGU" && (
+                    {normalizedStatus === GUIDE_REQUEST_STATUS.PENDING && (
                       <button onClick={() => cancelGuideRequest(req.id)} className="px-4 py-2 bg-transparent border border-rose-600 text-rose-600 hover:bg-rose-50 text-[10px] font-bold uppercase tracking-widest cursor-pointer transition-colors rounded-none">
                         Batalkan
                       </button>
                     )}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -189,7 +201,8 @@ export default function GuidesCatalogPage() {
       )}
 
       <MediaPreviewModal data={previewData} onClose={() => setPreviewData(null)} />
-      <AuthPromptModal isOpen={isPromptOpen} onClose={() => setIsPromptOpen(false)} onOpenAuth={() => {}} actionText="meminta pemandu wisata" />
+      <AuthPromptModal isOpen={isPromptOpen} onClose={() => setIsPromptOpen(false)} onOpenAuth={() => setIsAuthOpen(true)} actionText="meminta pemandu wisata" />
+      <AuthModal isOpen={isAuthOpen} onClose={() => setIsAuthOpen(false)} />
     </main>
   );
 }
