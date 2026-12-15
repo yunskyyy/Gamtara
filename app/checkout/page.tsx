@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Navbar } from "@/components/features/landing/navbar";
 import { useBooking } from "@/lib/context/booking-context";
 import { useAuth } from "@/lib/context/auth-context";
+import { useTourism } from "@/lib/context/tourism-context";
 import { QrCode, CheckCircle2, Calendar, MapPin, Truck, Store, AlertTriangle, X } from "lucide-react";
 import { lockToolStock } from "@/services/tourism-service";
 import { calculateDistanceKm, TERNATE_CENTER_LAT, TERNATE_CENTER_LNG } from "@/lib/utils/geo-utils";
@@ -13,6 +14,7 @@ export default function CheckoutPage() {
   const router = useRouter();
   const { user } = useAuth();
   const { selectedTools, removeToolsByIds, refreshBookings } = useBooking();
+  const { combos } = useTourism();
   
   const today = new Date().toISOString().split('T')[0];
   const [startDate, setStartDate] = React.useState(today);
@@ -184,8 +186,24 @@ export default function CheckoutPage() {
               const isVendorPaid = paidVendors.includes(vendorName);
               const deliveryType = deliveryOptions[vendorName] || "pickup";
               const itemsTotal = items.reduce((sum, i) => sum + i.price, 0) * totalDays;
+              const productIdsInStore = items.map((i) => i.id);
+              let comboDiscount = 0;
+              let matchedComboName = "";
+              for (const c of combos.filter((cb) => cb.storeId === items[0].vendorId)) {
+                if (c.items.length >= 2 && c.items.every((ci) => productIdsInStore.includes(ci.id))) {
+                  const candidate = Math.round(
+                    c.items.reduce((s, ci) => s + ci.price, 0) *
+                      totalDays *
+                      (c.discountPercent / 100)
+                  );
+                  if (candidate > comboDiscount) {
+                    comboDiscount = candidate;
+                    matchedComboName = `${c.name} (-${c.discountPercent}%)`;
+                  }
+                }
+              }
               const shippingFee = deliveryType === "delivery" ? 15000 : 0;
-              const grandTotal = itemsTotal + shippingFee;
+              const grandTotal = Math.max(0, itemsTotal - comboDiscount) + shippingFee;
 
               // FUNGSI ENTERPRISE: Cek Jarak Radius 25KM
               const vendorLat = items[0].lat || TERNATE_CENTER_LAT;
@@ -237,6 +255,12 @@ export default function CheckoutPage() {
                     <div className="bg-[#f9f8f3] p-5 border border-stone-200 rounded-none flex flex-col justify-between">
                       <div className="space-y-2 text-sm mb-6 font-mono">
                         <div className="flex justify-between text-stone-600"><span>Subtotal ({totalDays} Hari):</span><span>Rp {itemsTotal.toLocaleString("id-ID")}</span></div>
+                        {comboDiscount > 0 && (
+                          <div className="flex justify-between text-emerald-700 font-bold">
+                            <span>Diskon Kombo ({matchedComboName}):</span>
+                            <span>-Rp {comboDiscount.toLocaleString("id-ID")}</span>
+                          </div>
+                        )}
                         <div className="flex justify-between text-stone-600"><span>Ongkos Kirim:</span><span>Rp {shippingFee.toLocaleString("id-ID")}</span></div>
                         <div className="flex justify-between font-extrabold text-lg text-[#1d3a28] pt-2 border-t border-stone-300">
                           <span>Total Bayar:</span><span>Rp {grandTotal.toLocaleString("id-ID")}</span>

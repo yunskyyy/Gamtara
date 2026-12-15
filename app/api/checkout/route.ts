@@ -78,10 +78,9 @@ export async function POST(req: NextRequest) {
 
   const diffDays = Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24));
   const totalDays = diffDays + 1;
-
   const uniqueProductIds = Array.from(new Set(productIds));
 
-  const [{ data: store, error: storeError }, { data: products, error: productsError }] =
+  const [{ data: store, error: storeError }, { data: products, error: productsError }, { data: storeCombos }] =
     await Promise.all([
       supabase.from("stores").select("id, lat, lng").eq("id", storeId).single(),
       supabase
@@ -89,6 +88,11 @@ export async function POST(req: NextRequest) {
         .select("id, daily_price, store_id")
         .eq("store_id", storeId)
         .in("id", uniqueProductIds),
+      supabase
+        .from("combo_packages")
+        .select("id, discount_percent, combo_package_items(product_id)")
+        .eq("store_id", storeId)
+        .eq("is_active", true),
     ]);
 
   if (storeError || !store) {
@@ -123,7 +127,30 @@ export async function POST(req: NextRequest) {
   }
 
   const dailySubtotal = products.reduce((sum, p) => sum + Number(p.daily_price), 0);
-  const totalAmount = dailySubtotal * totalDays + shippingFee;
+  const itemsSubtotal = dailySubtotal * totalDays;
+
+  // Cek apakah keranjang memenuhi syarat paket kombo terbaik di toko ini
+  let appliedComboId: string | null = null;
+  let discountAmount = 0;
+  if (storeCombos && storeCombos.length > 0) {
+    for (const c of storeCombos) {
+      const comboPids: string[] = (c.combo_package_items || []).map((ci: { product_id: string }) => ci.product_id);
+      if (comboPids.length >= 2 && comboPids.every((pid) => uniqueProductIds.includes(pid))) {
+        const comboProductsSum = products
+          .filter((p) => comboPids.includes(p.id))
+          .reduce((s, p) => s + Number(p.daily_price), 0);
+        const candidateDiscount = Math.round(
+          comboProductsSum * totalDays * (Number(c.discount_percent || 0) / 100)
+        );
+        if (candidateDiscount > discountAmount) {
+          discountAmount = candidateDiscount;
+          appliedComboId = c.id;
+        }
+      }
+    }
+  }
+
+  const totalAmount = Math.max(0, itemsSubtotal - discountAmount) + shippingFee;
   const qrCodeToken = `TRX-${Date.now().toString().slice(-6)}-${Math.floor(10 + Math.random() * 90)}`;
 
   const { data: booking, error: bookingError } = await supabase
@@ -138,6 +165,8 @@ export async function POST(req: NextRequest) {
         delivery_type: deliveryType,
         shipping_fee: shippingFee,
         meeting_point: meetingPoint,
+        combo_id: appliedComboId,
+        discount_amount: discountAmount,
       },
     ])
     .select("id")
@@ -184,5 +213,6 @@ export async function POST(req: NextRequest) {
     bookingId: booking.id,
     qrCodeToken,
     totalAmount,
+    discountAmount,
   });
 }

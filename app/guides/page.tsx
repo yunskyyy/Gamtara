@@ -12,7 +12,16 @@ import { AuthModal } from "@/components/features/auth/auth-modal";
 import { GUIDE_REQUEST_STATUS, GUIDE_REQUEST_STATUS_LABEL, USER_ROLE, normalizeGuideRequestStatus } from "@/lib/constants/domain";
 import { CheckCircle2, Clock, MapPin, Send, Eye, X, ListOrdered, Calendar } from "lucide-react";
 
-const specialtySpots = ["Semua Tempat", "Pantai Sulamadaha", "Gunung Gamalama", "Pulau Maitara", "Benteng Tolukko", "Batu Angus", "Danau Ngade"];
+const specialtySpots = [
+  "Semua Tempat",
+  "Pantai Sulamadaha",
+  "Gunung Gamalama",
+  "Pulau Maitara & Tidore",
+  "Danau Tolire Unik",
+  "Benteng Tolukko",
+  "Batu Angus",
+  "Danau Ngade",
+];
 
 export default function GuidesCatalogPage() {
   const { user } = useAuth();
@@ -30,7 +39,11 @@ export default function GuidesCatalogPage() {
   const [isPromptOpen, setIsPromptOpen] = React.useState(false);
   const [isAuthOpen, setIsAuthOpen] = React.useState(false);
 
-  const filtered = guides.filter((g) => selectedSpot === "Semua Tempat" || g.specialtySpots.includes(selectedSpot));
+  const filtered = guides.filter(
+    (g) =>
+      g.price > 0 &&
+      (selectedSpot === "Semua Tempat" || g.specialtySpots.includes(selectedSpot))
+  );
 
   const handleOpenRequest = (guide: GuideItem) => {
     if (!user) { setIsPromptOpen(true); return; }

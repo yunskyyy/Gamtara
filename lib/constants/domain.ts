@@ -129,3 +129,21 @@ export const TOOL_CATEGORIES = [
 ] as const;
 
 export type ToolCategory = (typeof TOOL_CATEGORIES)[number];
+
+export const ITEM_REQUEST_STATUS = {
+  PENDING: "PENDING",
+  APPROVED: "APPROVED",
+  REJECTED: "REJECTED",
+} as const;
+
+export type ItemRequestStatus =
+  (typeof ITEM_REQUEST_STATUS)[keyof typeof ITEM_REQUEST_STATUS];
+
+export const CHAT_MESSAGE_TYPE = {
+  TEXT: "text",
+  IMAGE: "image",
+  LOCATION: "location",
+} as const;
+
+export type ChatMessageType =
+  (typeof CHAT_MESSAGE_TYPE)[keyof typeof CHAT_MESSAGE_TYPE];

@@ -1,22 +1,29 @@
-﻿"use client";
+"use client";
 
 import * as React from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { useBooking } from "@/lib/context/booking-context";
+import { useAuth } from "@/lib/context/auth-context";
+import { USER_ROLE } from "@/lib/constants/domain";
 import { ShoppingBag, ArrowRight, Trash2, X, ChevronUp, ChevronDown } from "lucide-react";
 
 export function FloatingCartBar() {
   const router = useRouter();
   const pathname = usePathname();
+  const { user } = useAuth();
   const { selectedTools, toggleTool, totalPrice, clearBooking } = useBooking();
   const [isExpanded, setIsExpanded] = React.useState(true);
   
   const hasItems = selectedTools.length > 0;
-  const isCheckoutPage = pathname === "/checkout";
+  const isHiddenRoute =
+    pathname === "/checkout" ||
+    pathname.startsWith("/admin") ||
+    pathname.startsWith("/vendor") ||
+    pathname.startsWith("/chat");
+  const isNonCustomer = Boolean(user && user.role !== USER_ROLE.CUSTOMER);
 
-  // Sembunyikan keranjang jika kosong ATAU sedang berada di halaman checkout
-  if (!hasItems || isCheckoutPage) return null;
+  if (!hasItems || isHiddenRoute || isNonCustomer) return null;
 
   return (
     <AnimatePresence>

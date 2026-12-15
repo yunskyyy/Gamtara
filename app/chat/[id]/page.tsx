@@ -4,14 +4,27 @@ import * as React from "react";
 import { useParams, useRouter } from "next/navigation";
 import { Navbar } from "@/components/features/landing/navbar";
 import { useAuth } from "@/lib/context/auth-context";
-import { Send, ArrowLeft, ShieldCheck, ShieldX, User, Store, Lock } from "lucide-react";
 import {
+  Send,
+  ArrowLeft,
+  ShieldCheck,
+  ShieldX,
+  User,
+  Store,
+  Lock,
+  Camera,
+  Image as ImageIcon,
+  MapPin,
+} from "lucide-react";
+import {
+  CHAT_MESSAGE_TYPE,
   GUIDE_REQUEST_STATUS,
   GUIDE_REQUEST_STATUS_LABEL,
   USER_ROLE,
   getBookingStatusLabel,
   isBookingChatLocked,
   normalizeGuideRequestStatus,
+  type ChatMessageType,
 } from "@/lib/constants/domain";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 
@@ -21,6 +34,8 @@ interface ChatMessageRow {
   sender_id?: string | null;
   sender_name: string;
   text: string;
+  message_type?: string | null;
+  attachment_url?: string | null;
   created_at?: string;
 }
 
@@ -47,6 +62,13 @@ interface GuideOrderDetail {
   } | null;
 }
 
+const QUICK_REPLIES = [
+  "Halo, barang/jadwal sudah siap ya?",
+  "Posisi saya sudah di titik jemput",
+  "Bisa share lokasi pastinya?",
+  "Terima kasih, aman semua!",
+];
+
 export default function ChatRoomPage() {
   const params = useParams();
   const router = useRouter();
@@ -58,6 +80,7 @@ export default function ChatRoomPage() {
   const [orderDetails, setOrderDetails] = React.useState<BookingOrderDetail | null>(null);
   const [guideDetails, setGuideDetails] = React.useState<GuideOrderDetail | null>(null);
   const [isLoadingRoom, setIsLoadingRoom] = React.useState(true);
+  const [isSending, setIsSending] = React.useState(false);
   const [sendError, setSendError] = React.useState<string | null>(null);
   const messagesEndRef = React.useRef<HTMLDivElement>(null);
 
@@ -101,7 +124,7 @@ export default function ChatRoomPage() {
       setIsLoadingRoom(false);
     };
 
-    fetchMessagesAndOrder();
+    void fetchMessagesAndOrder();
 
     const channel = supabase
       .channel(`room_${id}`)
@@ -187,7 +210,7 @@ export default function ChatRoomPage() {
 
   let targetName = "Mitra GAMTARA";
   let subtitle = "";
-  let statusBadge = "Menunggu Data Transaksi";
+  let statusBadge = "Aktif";
   let isChatLocked = false;
 
   if (guideDetails) {
@@ -202,7 +225,7 @@ export default function ChatRoomPage() {
       normalizedGuideStatus === GUIDE_REQUEST_STATUS.REJECTED
     ) {
       isChatLocked = true;
-      statusBadge = "Chat Terkunci";
+      statusBadge = "Selesai (Arsip)";
     } else {
       statusBadge = GUIDE_REQUEST_STATUS_LABEL[normalizedGuideStatus];
     }
@@ -214,15 +237,19 @@ export default function ChatRoomPage() {
     subtitle = `Total Transaksi: Rp ${Number(orderDetails.total_amount).toLocaleString("id-ID")}`;
     isChatLocked = isBookingChatLocked(orderDetails.status);
     statusBadge = isChatLocked
-      ? "Chat Terkunci"
+      ? "Selesai (Arsip)"
       : getBookingStatusLabel(orderDetails.status);
   }
 
-  const handleSend = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!inputText.trim() || isChatLocked || !supabase) return;
+  const sendMessagePayload = async (
+    textToSend: string,
+    messageType: ChatMessageType = CHAT_MESSAGE_TYPE.TEXT,
+    attachmentUrl = ""
+  ) => {
+    if (!supabase || isChatLocked || isSending) return;
+    setIsSending(true);
     setSendError(null);
-    const textToSend = inputText.trim();
+
     const { data: insertedMsg, error } = await supabase
       .from("chat_messages")
       .insert([
@@ -231,21 +258,66 @@ export default function ChatRoomPage() {
           sender_id: user.id,
           sender_name: user.name,
           text: textToSend,
+          message_type: messageType,
+          attachment_url: attachmentUrl,
         },
       ])
       .select("*")
       .single();
 
+    setIsSending(false);
     if (error) {
       setSendError("Pesan gagal terkirim: " + error.message);
-      return;
+      return false;
     }
 
     if (insertedMsg) {
       const msgRow = insertedMsg as ChatMessageRow;
       setMessages((prev) => (prev.some((m) => m.id === msgRow.id) ? prev : [...prev, msgRow]));
     }
-    setInputText("");
+    return true;
+  };
+
+  const handleSend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inputText.trim()) return;
+    const text = inputText.trim();
+    const ok = await sendMessagePayload(text, CHAT_MESSAGE_TYPE.TEXT);
+    if (ok) setInputText("");
+  };
+
+  const handleSendImage = async (file?: File) => {
+    if (!file || !supabase || isChatLocked) return;
+    setIsSending(true);
+    const ext = file.name.split(".").pop() || "jpg";
+    const filePath = `chat/${id}-${Date.now()}.${ext}`;
+    const { error: uploadErr } = await supabase.storage
+      .from("gamtara-storage")
+      .upload(filePath, file);
+    if (uploadErr) {
+      setSendError("Gagal mengunggah foto: " + uploadErr.message);
+      setIsSending(false);
+      return;
+    }
+    const url = supabase.storage.from("gamtara-storage").getPublicUrl(filePath).data.publicUrl;
+    setIsSending(false);
+    await sendMessagePayload("Mengirim foto koordinasi", CHAT_MESSAGE_TYPE.IMAGE, url);
+  };
+
+  const handleShareLocation = () => {
+    if (!navigator.geolocation || isChatLocked) {
+      setSendError("Browser tidak mendukung akses lokasi.");
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const mapsUrl = `https://www.google.com/maps?q=${pos.coords.latitude},${pos.coords.longitude}`;
+        void sendMessagePayload("Lokasi saya saat ini", CHAT_MESSAGE_TYPE.LOCATION, mapsUrl);
+      },
+      () => {
+        setSendError("Izin lokasi ditolak. Aktifkan GPS untuk berbagi lokasi.");
+      }
+    );
   };
 
   const formatTime = (isoString?: string) => {
@@ -257,43 +329,104 @@ export default function ChatRoomPage() {
   };
 
   return (
-    <main className="min-h-screen bg-[#f4f2eb] pt-28 pb-16 px-4 sm:px-10 text-stone-900 font-sans">
+    <main className="min-h-screen bg-[#f4f2eb] pt-24 pb-12 px-4 sm:px-10 text-stone-900 font-sans">
       <Navbar />
       <div className="max-w-3xl mx-auto space-y-4">
         <button onClick={() => router.back()} className="inline-flex items-center gap-2 text-xs font-mono font-bold text-stone-600 hover:text-[#1d3a28] uppercase cursor-pointer">
           <ArrowLeft className="w-4 h-4" /> Kembali
         </button>
 
-        <div className="bg-white border border-stone-300 rounded-sm overflow-hidden shadow-sm flex flex-col h-[580px]">
+        <div className="bg-white border border-stone-300 rounded-lg overflow-hidden shadow-md flex flex-col h-[640px]">
           <div className="bg-[#1d3a28] text-white p-4 flex justify-between items-center border-b border-stone-800">
             <div>
-              <span className="font-mono text-[10px] text-[#c5922e] uppercase font-bold tracking-widest block mb-1">// ROOM CHAT TERVERIFIKASI</span>
+              <span className="font-mono text-[10px] text-[#c5922e] uppercase font-bold tracking-widest block mb-0.5">
+                {"// OBROLAN LANGSUNG REAL-TIME"}
+              </span>
               <h2 className="text-base font-extrabold flex items-center gap-2">
-                {isGuideChat ? <User className="w-4 h-4 text-emerald-300" /> : <Store className="w-4 h-4 text-emerald-300" />} Kontak: {targetName}
+                {isGuideChat ? <User className="w-4 h-4 text-emerald-300" /> : <Store className="w-4 h-4 text-emerald-300" />}
+                {targetName}
               </h2>
-              <p className="text-[10px] text-stone-300 font-mono mt-1">{subtitle}</p>
+              <p className="text-[11px] text-stone-300 mt-0.5">{subtitle}</p>
             </div>
             {isChatLocked ? (
-              <span className="px-2.5 py-1 bg-rose-900/60 border border-rose-500/40 text-rose-300 font-mono text-[10px] uppercase font-bold flex items-center gap-1"><Lock className="w-3.5 h-3.5" /> {statusBadge}</span>
+              <span className="px-2.5 py-1 rounded-full bg-stone-800 border border-stone-600 text-stone-200 font-mono text-[10px] uppercase font-bold flex items-center gap-1">
+                <Lock className="w-3.5 h-3.5" /> {statusBadge}
+              </span>
             ) : (
-              <span className="px-2.5 py-1 bg-emerald-900/60 border border-emerald-500/40 text-emerald-300 font-mono text-[10px] uppercase font-bold flex items-center gap-1"><ShieldCheck className="w-3.5 h-3.5" /> {statusBadge}</span>
+              <span className="px-2.5 py-1 rounded-full bg-emerald-900/60 border border-emerald-500/40 text-emerald-300 font-mono text-[10px] uppercase font-bold flex items-center gap-1">
+                <ShieldCheck className="w-3.5 h-3.5" /> {statusBadge}
+              </span>
             )}
           </div>
 
-          <div className="flex-1 p-6 overflow-y-auto space-y-3 bg-[#f9f8f3] text-xs">
+          <div className="flex-1 p-5 overflow-y-auto space-y-3 bg-[#f9f8f3] text-xs">
+            {messages.length === 0 && (
+              <div className="text-center py-12 text-stone-500 space-y-1">
+                <p className="font-bold text-stone-700">Belum ada pesan di obrolan ini</p>
+                <p className="text-[11px]">Mulai sapa {targetName} untuk koordinasi titik temu atau kondisi barang.</p>
+              </div>
+            )}
+
             {messages.map((msg) => {
               const isMine = msg.sender_id
                 ? msg.sender_id === user.id
                 : msg.sender_name === user.name;
               return (
-                <div key={msg.id} className={`p-3.5 rounded-sm max-w-[80%] space-y-1 ${isMine ? "ml-auto bg-[#1d3a28] text-white" : "bg-white border border-stone-300 text-stone-900"}`}>
-                  <div className="flex justify-between items-center gap-4 text-[10px] opacity-75 font-mono"><span className="font-bold">{msg.sender_name}</span><span>{formatTime(msg.created_at)}</span></div>
-                  <p className="text-xs leading-relaxed">{msg.text}</p>
+                <div
+                  key={msg.id}
+                  className={`p-3.5 rounded-xl max-w-[80%] space-y-1.5 shadow-sm ${
+                    isMine
+                      ? "ml-auto bg-[#1d3a28] text-white rounded-br-none"
+                      : "bg-white border border-stone-200 text-stone-900 rounded-bl-none"
+                  }`}
+                >
+                  <div className="flex justify-between items-center gap-4 text-[10px] opacity-75 font-mono">
+                    <span className="font-bold">{msg.sender_name}</span>
+                    <span>{formatTime(msg.created_at)}</span>
+                  </div>
+                  {msg.message_type === CHAT_MESSAGE_TYPE.IMAGE && msg.attachment_url && (
+                    <a href={msg.attachment_url} target="_blank" rel="noreferrer" className="block">
+                      <img
+                        src={msg.attachment_url}
+                        alt="Lampiran Foto"
+                        className="max-h-56 rounded-lg object-cover border border-white/20"
+                      />
+                    </a>
+                  )}
+                  {msg.message_type === CHAT_MESSAGE_TYPE.LOCATION && msg.attachment_url ? (
+                    <a
+                      href={msg.attachment_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className={`inline-flex items-center gap-1.5 underline font-bold ${
+                        isMine ? "text-emerald-200" : "text-[#1d3a28]"
+                      }`}
+                    >
+                      <MapPin className="w-3.5 h-3.5" /> Buka Lokasi di Google Maps
+                    </a>
+                  ) : (
+                    <p className="text-xs leading-relaxed">{msg.text}</p>
+                  )}
                 </div>
               );
             })}
             <div ref={messagesEndRef} />
           </div>
+
+          {!isChatLocked && (
+            <div className="px-3 py-2 bg-stone-50 border-t border-stone-200 flex gap-1.5 overflow-x-auto">
+              {QUICK_REPLIES.map((qr) => (
+                <button
+                  key={qr}
+                  type="button"
+                  onClick={() => void sendMessagePayload(qr, CHAT_MESSAGE_TYPE.TEXT)}
+                  className="px-3 py-1 bg-white border border-stone-300 hover:bg-[#1d3a28] hover:text-white rounded-full text-[11px] shrink-0 transition-colors cursor-pointer"
+                >
+                  {qr}
+                </button>
+              ))}
+            </div>
+          )}
 
           {sendError && (
             <div className="px-4 py-2 bg-rose-50 border-t border-rose-200 text-rose-700 text-[11px] font-mono">
@@ -301,10 +434,43 @@ export default function ChatRoomPage() {
             </div>
           )}
 
-          <form onSubmit={handleSend} className="p-3 bg-white border-t border-stone-300 flex gap-2">
-            <input type="text" disabled={isChatLocked} placeholder={isChatLocked ? "Transaksi selesai. Chat dikunci." : "Ketik pesan koordinasi..."} value={inputText} onChange={(e) => setInputText(e.target.value)} className="flex-1 px-4 py-2.5 bg-[#f4f2eb] border border-stone-300 text-xs focus:outline-none focus:border-[#1d3a28] rounded-sm disabled:opacity-50" />
-            <button type="submit" disabled={isChatLocked} className="px-5 py-2.5 bg-[#1d3a28] hover:bg-[#152a1b] text-white font-mono text-xs font-bold uppercase tracking-wider flex items-center gap-2 cursor-pointer rounded-sm disabled:opacity-50">
-              <span>Kirim</span><Send className="w-3.5 h-3.5" />
+          <form onSubmit={handleSend} className="p-3 bg-white border-t border-stone-300 flex items-center gap-2">
+            {!isChatLocked && (
+              <>
+                <label className="p-2.5 bg-[#f4f2eb] border border-stone-300 hover:bg-stone-200 rounded-md cursor-pointer" title="Kirim Foto Galeri">
+                  <ImageIcon className="w-4 h-4 text-stone-700" />
+                  <input type="file" accept="image/*" className="hidden" onChange={(e) => void handleSendImage(e.target.files?.[0])} />
+                </label>
+                <label className="p-2.5 bg-[#f4f2eb] border border-stone-300 hover:bg-stone-200 rounded-md cursor-pointer" title="Ambil Foto Kamera">
+                  <Camera className="w-4 h-4 text-stone-700" />
+                  <input type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => void handleSendImage(e.target.files?.[0])} />
+                </label>
+                <button
+                  type="button"
+                  onClick={handleShareLocation}
+                  className="p-2.5 bg-[#f4f2eb] border border-stone-300 hover:bg-stone-200 rounded-md cursor-pointer"
+                  title="Bagikan Lokasi GPS"
+                >
+                  <MapPin className="w-4 h-4 text-[#1d3a28]" />
+                </button>
+              </>
+            )}
+
+            <input
+              type="text"
+              disabled={isChatLocked || isSending}
+              placeholder={isChatLocked ? "Transaksi selesai. Riwayat chat tersimpan." : "Tulis pesan santai atau koordinasi..."}
+              value={inputText}
+              onChange={(e) => setInputText(e.target.value)}
+              className="flex-1 px-4 py-2.5 bg-[#f4f2eb] border border-stone-300 text-xs focus:outline-none focus:border-[#1d3a28] rounded-md disabled:opacity-50"
+            />
+            <button
+              type="submit"
+              disabled={isChatLocked || isSending}
+              className="px-4 py-2.5 bg-[#1d3a28] hover:bg-[#152a1b] text-white font-mono text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 cursor-pointer rounded-md disabled:opacity-50"
+            >
+              <span>Kirim</span>
+              <Send className="w-3.5 h-3.5" />
             </button>
           </form>
         </div>

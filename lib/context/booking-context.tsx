@@ -276,8 +276,27 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
     const timer = setTimeout(() => {
       void refreshBookings();
     }, 0);
-    return () => clearTimeout(timer);
-  }, [refreshBookings]);
+
+    if (!supabase || !user) return () => clearTimeout(timer);
+
+    const channel = supabase
+      .channel(`bookings_live_${user.id}`)
+      .on("postgres_changes", { event: "*", schema: "public", table: "bookings" }, () => {
+        void refreshBookings();
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "guide_requests" }, () => {
+        void refreshBookings();
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "disputes" }, () => {
+        void refreshBookings();
+      })
+      .subscribe();
+
+    return () => {
+      clearTimeout(timer);
+      supabase.removeChannel(channel);
+    };
+  }, [refreshBookings, supabase, user]);
 
   const toggleTool = (tool: ToolOrderItem) =>
     setSelectedTools((prev) =>
