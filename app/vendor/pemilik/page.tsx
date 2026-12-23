@@ -27,7 +27,9 @@ import {
 import { useAuth } from "@/lib/context/auth-context";
 import { useTourism, type ToolItem } from "@/lib/context/tourism-context";
 import { RolePortalShell, type PortalNavItem } from "@/components/layout/role-portal-shell";
+import { AnalyticsChart } from "@/components/ui/analytics-chart";
 import { ImageCropModal } from "@/components/ui/image-crop-modal";
+import { aggregateByPeriod } from "@/lib/utils/analytics-utils";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   addNewTool,
@@ -98,6 +100,7 @@ export default function PemilikDashboardPage() {
   const supabase = React.useMemo(() => getSupabaseBrowserClient(), []);
 
   const [activeNav, setActiveNav] = React.useState("overview");
+  const [chartGranularity, setChartGranularity] = React.useState<"month" | "week">("month");
   const [storeId, setStoreId] = React.useState<string>("");
   const [vendorName, setVendorName] = React.useState<string>("");
   const [storeLocation, setStoreLocation] = React.useState<string>("Ternate");
@@ -317,6 +320,26 @@ export default function PemilikDashboardPage() {
     const split = splitPlatformRevenue(gross);
     return { tool, rentCount, ...split };
   });
+
+  // Statistik Chart: Tren per Bulan/Minggu + Breakdown Per Barang
+  const storeTimeChart = aggregateByPeriod(
+    paidOrders.map((o) => ({
+      dateStr: o.booking_items?.[0]?.start_date,
+      gross: Number(o.total_amount || 0),
+      net: Number(o.net_amount || 0) || splitPlatformRevenue(Number(o.total_amount || 0)).netAmount,
+    })),
+    chartGranularity
+  );
+
+  const storeToolChart = perToolStats
+    .filter((p) => p.gross > 0 || p.rentCount > 0)
+    .map((p) => ({
+      key: p.tool.id,
+      label: p.tool.sizeType ? `${p.tool.name} (${p.tool.sizeType})` : p.tool.name,
+      gross: p.gross,
+      net: p.netAmount,
+      count: p.rentCount,
+    }));
 
   // Dropdown Nama Barang terfilter per Kategori!
   const itemsInCategory = masterItems.filter((m) => m.default_category === selectedCategory);
@@ -549,7 +572,7 @@ export default function PemilikDashboardPage() {
         <button
           type="button"
           onClick={() => openAddToolModal()}
-          className="px-3.5 py-2 bg-[#1d3a28] hover:bg-[#152a1b] text-white font-mono text-[11px] sm:text-xs font-bold uppercase flex items-center gap-1.5 cursor-pointer"
+          className="px-3.5 min-h-[42px] bg-[#1d3a28] hover:bg-[#152a1b] text-white font-mono text-[clamp(0.68rem,1vw,0.75rem)] font-bold uppercase flex items-center gap-1.5 cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" /> Tambah Unit
         </button>
@@ -580,6 +603,52 @@ export default function PemilikDashboardPage() {
               <span className="font-mono text-[10px] text-stone-500 uppercase">Antrean Persetujuan</span>
               <p className="text-3xl font-black text-[#c5922e] mt-1">{pendingApprovals.length}</p>
             </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-stone-300 p-3">
+            <span className="font-mono text-[11px] font-bold uppercase text-stone-700">
+              {"// Visualisasi Tren Pendapatan & Performa Alat"}
+            </span>
+            <div className="flex border border-stone-300">
+              <button
+                type="button"
+                onClick={() => setChartGranularity("month")}
+                className={`px-3 min-h-[40px] font-mono text-[11px] font-bold uppercase cursor-pointer ${
+                  chartGranularity === "month"
+                    ? "bg-[#1d3a28] text-white"
+                    : "bg-[#f4f2eb] text-stone-700"
+                }`}
+              >
+                Per Bulan
+              </button>
+              <button
+                type="button"
+                onClick={() => setChartGranularity("week")}
+                className={`px-3 min-h-[40px] font-mono text-[11px] font-bold uppercase cursor-pointer ${
+                  chartGranularity === "week"
+                    ? "bg-[#1d3a28] text-white"
+                    : "bg-[#f4f2eb] text-stone-700"
+                }`}
+              >
+                Per Minggu
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <AnalyticsChart
+              title={`Tren Pendapatan Toko (${chartGranularity === "month" ? "Per Bulan" : "Per Minggu"})`}
+              subtitle="Akumulasi sewa terbayar/berjalan sebelum & sesudah fee 10%"
+              data={storeTimeChart}
+              variant="line"
+            />
+            <AnalyticsChart
+              title="Statistik Pendapatan Per Barang"
+              subtitle="Kontribusi omzet kotor & bersih tiap unit barang di toko Anda"
+              data={storeToolChart}
+              variant="bar"
+              emptyMessage="Belum ada barang yang tercatat menghasilkan transaksi."
+            />
           </div>
 
           <div className="bg-white border border-stone-300 p-5 sm:p-6 space-y-4">
@@ -1080,15 +1149,15 @@ export default function PemilikDashboardPage() {
                     <div className="grid grid-cols-3 gap-2">
                       <div>
                         <span className="block text-[10px] text-stone-500 mb-0.5">Panjang (cm)</span>
-                        <input type="number" min={1} required value={dimP} onChange={(e) => setDimP(e.target.value)} placeholder="200" className="w-full p-2 bg-[#f4f2eb] border border-stone-300" />
+                        <input type="text" inputMode="numeric" pattern="[0-9]*" min={1} required value={dimP} onChange={(e) => setDimP(e.target.value.replace(/\D/g, ""))} placeholder="200" className="w-full p-2 min-h-[42px] bg-[#f4f2eb] border border-stone-300 font-mono" />
                       </div>
                       <div>
                         <span className="block text-[10px] text-stone-500 mb-0.5">Lebar (cm)</span>
-                        <input type="number" min={1} required value={dimL} onChange={(e) => setDimL(e.target.value)} placeholder="200" className="w-full p-2 bg-[#f4f2eb] border border-stone-300" />
+                        <input type="text" inputMode="numeric" pattern="[0-9]*" min={1} required value={dimL} onChange={(e) => setDimL(e.target.value.replace(/\D/g, ""))} placeholder="200" className="w-full p-2 min-h-[42px] bg-[#f4f2eb] border border-stone-300 font-mono" />
                       </div>
                       <div>
                         <span className="block text-[10px] text-stone-500 mb-0.5">Tinggi (cm)</span>
-                        <input type="number" min={1} required value={dimT} onChange={(e) => setDimT(e.target.value)} placeholder="135" className="w-full p-2 bg-[#f4f2eb] border border-stone-300" />
+                        <input type="text" inputMode="numeric" pattern="[0-9]*" min={1} required value={dimT} onChange={(e) => setDimT(e.target.value.replace(/\D/g, ""))} placeholder="135" className="w-full p-2 min-h-[42px] bg-[#f4f2eb] border border-stone-300 font-mono" />
                       </div>
                     </div>
                   ) : (
@@ -1107,12 +1176,13 @@ export default function PemilikDashboardPage() {
               <div>
                 <label className="block font-bold mb-1">Harga Sewa / Hari (Rp)</label>
                 <input
-                  type="number"
-                  min={1000}
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
                   required
                   value={newPrice}
-                  onChange={(e) => setNewPrice(e.target.value)}
-                  className="w-full p-2.5 bg-white border border-stone-300"
+                  onChange={(e) => setNewPrice(e.target.value.replace(/\D/g, ""))}
+                  className="w-full p-2.5 min-h-[42px] bg-white border border-stone-300 font-mono"
                 />
               </div>
 
@@ -1244,7 +1314,7 @@ export default function PemilikDashboardPage() {
             <form onSubmit={handleCreateCombo} className="space-y-3">
               <div><label className="block font-bold mb-1">Nama Paket Kombo</label><input type="text" required value={comboName} onChange={(e) => setComboName(e.target.value)} placeholder="Contoh: Paket Snorkeling Lengkap Sulamadaha" className="w-full p-2 bg-white border border-stone-300" /></div>
               <div><label className="block font-bold mb-1">Deskripsi Paket</label><textarea value={comboDesc} onChange={(e) => setComboDesc(e.target.value)} className="w-full p-2 bg-white border border-stone-300" rows={2} /></div>
-              <div><label className="block font-bold mb-1">Potongan Harga / Diskon (%)</label><input type="number" min={5} max={70} required value={comboDiscount} onChange={(e) => setComboDiscount(e.target.value)} className="w-full p-2 bg-white border border-stone-300" /></div>
+              <div><label className="block font-bold mb-1">Potongan Harga / Diskon (%)</label><input type="text" inputMode="numeric" pattern="[0-9]*" required value={comboDiscount} onChange={(e) => setComboDiscount(e.target.value.replace(/\D/g, "").slice(0, 2))} className="w-full p-2 min-h-[42px] bg-white border border-stone-300 font-mono" /></div>
               <div>
                 <label className="block font-bold mb-1">Pilih Barang yang Digabung (Min. 2)</label>
                 <div className="max-h-44 overflow-y-auto bg-white border border-stone-300 p-2 space-y-1.5">
@@ -1269,7 +1339,7 @@ export default function PemilikDashboardPage() {
                   })}
                 </div>
               </div>
-              <button type="submit" disabled={isSavingCombo} className="w-full py-3 bg-[#1d3a28] text-white font-mono font-bold uppercase cursor-pointer disabled:opacity-50">
+              <button type="submit" disabled={isSavingCombo} className="w-full py-3 min-h-[44px] bg-[#1d3a28] text-white font-mono text-[clamp(0.7rem,1.1vw,0.8rem)] font-bold uppercase cursor-pointer disabled:opacity-50">
                 {isSavingCombo ? "Menyimpan..." : "Terbitkan Paket Kombo"}
               </button>
             </form>

@@ -77,8 +77,8 @@ export function AuthModal({ isOpen, onClose }: AuthModalProps) {
         setIsLoading(false);
         return;
       }
-      if (nik.length < 16) {
-        setErrorMsg("NIK harus 16 digit!");
+      if (!/^\d{16}$/.test(nik)) {
+        setErrorMsg("NIK harus berupa 16 digit angka!");
         setIsLoading(false);
         return;
       }
@@ -170,12 +170,31 @@ export function AuthModal({ isOpen, onClose }: AuthModalProps) {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
-                    <label className="block font-bold text-stone-700 mb-1">NIK (16 Digit)</label>
-                    <input type="text" required minLength={16} maxLength={16} value={nik} onChange={(e) => setNik(e.target.value)} placeholder="16 Digit NIK KTP" className="w-full px-3.5 py-2 rounded-sm bg-white border border-stone-300" />
+                    <label className="block font-bold text-stone-700 mb-1">NIK (16 Digit Angka)</label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]{16}"
+                      required
+                      minLength={16}
+                      maxLength={16}
+                      value={nik}
+                      onChange={(e) => setNik(e.target.value.replace(/\D/g, "").slice(0, 16))}
+                      placeholder="16 Digit Angka KTP"
+                      className="w-full min-h-[42px] px-3.5 py-2 rounded-none bg-white border border-stone-300 font-mono"
+                    />
                   </div>
                   <div>
                     <label className="block font-bold text-stone-700 mb-1">Nomor HP / WhatsApp</label>
-                    <input type="tel" required value={phone} onChange={(e) => setPhone(e.target.value)} className="w-full px-3.5 py-2 rounded-sm bg-white border border-stone-300" />
+                    <input
+                      type="tel"
+                      inputMode="tel"
+                      required
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value.replace(/[^\d+]/g, "").slice(0, 15))}
+                      placeholder="08xxxxxxxxxx"
+                      className="w-full min-h-[42px] px-3.5 py-2 rounded-none bg-white border border-stone-300 font-mono"
+                    />
                   </div>
                 </div>
 
@@ -317,7 +336,7 @@ export function AuthModal({ isOpen, onClose }: AuthModalProps) {
               </div>
             )}
 
-            <button type="submit" disabled={isLoading} className="w-full py-3 rounded-sm bg-[#1d3a28] hover:bg-[#152a1b] text-white font-bold uppercase tracking-wider transition-colors cursor-pointer shadow-md mt-2 disabled:opacity-50">
+            <button type="submit" disabled={isLoading} className="w-full min-h-[44px] py-3 rounded-none bg-[#1d3a28] hover:bg-[#152a1b] text-white font-bold uppercase tracking-wider transition-colors cursor-pointer shadow-md mt-2 disabled:opacity-50 text-[clamp(0.75rem,1.2vw,0.85rem)]">
               {isLoading ? "Memproses..." : isLogin ? "Masuk" : "Daftar Akun"}
             </button>
           </form>

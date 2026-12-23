@@ -44,7 +44,7 @@ export default function GuidesCatalogPage() {
 
   const [chosenSpot, setChosenSpot] = React.useState<string>("");
   const [chosenDate, setChosenDate] = React.useState<string>(toLocalIsoDate());
-  const [participants, setParticipants] = React.useState("2 Orang");
+  const [participants, setParticipants] = React.useState("2");
   const [pickupPoint, setPickupPoint] = React.useState("");
   const [notes, setNotes] = React.useState("");
   const [isSubmitting, setIsSubmitting] = React.useState(false);
@@ -83,6 +83,7 @@ export default function GuidesCatalogPage() {
       alert(`Tanggal ${chosenDate} sedang diblokir oleh pemandu. Pilih tanggal lain.`);
       return;
     }
+    const countNum = Math.max(1, Number(participants.replace(/\D/g, "")) || 1);
     setIsSubmitting(true);
     const priceForSpot = getSpotPrice(requestTargetGuide, chosenSpot);
     const res = await createGuideRequest(
@@ -95,7 +96,7 @@ export default function GuidesCatalogPage() {
       chosenSpot,
       user?.name || "Wisatawan",
       chosenDate,
-      { participants, pickupPoint, notes }
+      { participants: `${countNum} Orang`, pickupPoint, notes }
     );
     setIsSubmitting(false);
 
@@ -117,7 +118,7 @@ export default function GuidesCatalogPage() {
         <div className="border-b border-stone-300 pb-6 mb-8 flex flex-col sm:flex-row justify-between items-start sm:items-end gap-4">
           <div>
             <span className="font-mono text-xs text-[#1d3a28] font-bold uppercase">{"// KATALOG PEMANDU WISATA"}</span>
-            <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight mt-1">Dampingi Perjalananmu di Ternate</h1>
+            <h1 className="text-[clamp(1.75rem,3.5vw,2.5rem)] font-extrabold tracking-tight mt-1">Dampingi Perjalananmu di Ternate</h1>
           </div>
           {user?.role === USER_ROLE.CUSTOMER && (
             <Link
@@ -313,13 +314,19 @@ export default function GuidesCatalogPage() {
                 )}
               </div>
               <div>
-                <label className="block font-bold text-stone-700 mb-1">Jumlah Peserta</label>
+                <label className="block font-bold text-stone-700 mb-1">Jumlah Peserta Tur (Kuota Rombongan)</label>
                 <input
                   type="text"
+                  inputMode="numeric"
+                  required
                   value={participants}
-                  onChange={(e) => setParticipants(e.target.value)}
-                  className="w-full p-2.5 bg-white border border-stone-300"
+                  onChange={(e) => setParticipants(e.target.value.replace(/\D/g, "").slice(0, 2))}
+                  placeholder="2"
+                  className="w-full min-h-[42px] p-2.5 bg-white border border-stone-300 font-mono"
                 />
+                <p className="text-[10px] text-stone-500 mt-1">
+                  Tarif dihitung per spot wisata (kuota peserta membantu pemandu menyiapkan rute & logistik).
+                </p>
               </div>
               <div>
                 <label className="block font-bold text-stone-700 mb-1">Titik Kumpul yang Diinginkan</label>
@@ -346,14 +353,14 @@ export default function GuidesCatalogPage() {
             <div className="flex gap-3 pt-2">
               <button
                 onClick={() => setRequestTargetGuide(null)}
-                className="flex-1 py-3 bg-transparent border border-stone-800 text-stone-900 font-bold text-xs uppercase tracking-widest cursor-pointer hover:bg-stone-200"
+                className="flex-1 min-h-[44px] py-3 bg-transparent border border-stone-800 text-stone-900 font-bold text-xs uppercase tracking-widest cursor-pointer hover:bg-stone-200"
               >
                 Batal
               </button>
               <button
                 onClick={handleConfirmRequest}
                 disabled={isSubmitting}
-                className="flex-1 py-3 bg-[#1d3a28] text-white font-bold text-xs uppercase tracking-widest cursor-pointer hover:bg-[#152a1b] disabled:opacity-50"
+                className="flex-1 min-h-[44px] py-3 bg-[#1d3a28] text-white font-bold text-xs uppercase tracking-widest cursor-pointer hover:bg-[#152a1b] disabled:opacity-50"
               >
                 {isSubmitting ? "Mengirim..." : "Kirim Pengajuan"}
               </button>

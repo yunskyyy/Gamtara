@@ -42,7 +42,7 @@ export default function CheckoutPage() {
 
   // Kuesioner peminjaman (wajib diisi sebelum ajukan ke pemilik)
   const [destination, setDestination] = React.useState("");
-  const [participants, setParticipants] = React.useState("2 Orang");
+  const [participants, setParticipants] = React.useState("2");
   const [experience, setExperience] = React.useState("Berpengalaman");
   const [notes, setNotes] = React.useState("");
   const [agreedKtp, setAgreedKtp] = React.useState(false);
@@ -113,6 +113,8 @@ export default function CheckoutPage() {
       return;
     }
 
+    const parsedParticipants = Math.max(1, Number(participants.replace(/\D/g, "")) || 1);
+
     setSubmittingVendor(vendorName);
     try {
       const res = await fetch("/api/checkout", {
@@ -129,7 +131,7 @@ export default function CheckoutPage() {
           userLng: userGeo.lng,
           questionnaire: {
             destination: destination.trim(),
-            participants,
+            participants: `${parsedParticipants} Orang`,
             experience,
             notes,
             agreedKtp,
@@ -184,7 +186,7 @@ export default function CheckoutPage() {
           <span className="font-mono text-xs text-[#1d3a28] font-bold uppercase">
             {"// PENGAJUAN SEWA & KUESIONER PEMINJAM"}
           </span>
-          <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight mt-1">
+          <h1 className="text-[clamp(1.75rem,3.5vw,2.5rem)] font-extrabold tracking-tight mt-1">
             Ajukan Jadwal Pinjam Alat
           </h1>
           <p className="text-xs text-stone-600 mt-1">
@@ -246,20 +248,28 @@ export default function CheckoutPage() {
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-bold text-stone-700 mb-1">Jumlah Peserta</label>
+                  <label className="block font-bold text-stone-700 mb-1">Estimasi Peserta Rombongan (Orang)</label>
                   <input
                     type="text"
+                    inputMode="numeric"
+                    min={1}
+                    max={100}
+                    required
                     value={participants}
-                    onChange={(e) => setParticipants(e.target.value)}
-                    className="w-full p-2.5 bg-[#f4f2eb] border border-stone-300"
+                    onChange={(e) => setParticipants(e.target.value.replace(/\D/g, "").slice(0, 3))}
+                    placeholder="2"
+                    className="w-full min-h-[42px] p-2.5 bg-[#f4f2eb] border border-stone-300 font-mono"
                   />
+                  <p className="text-[10px] text-stone-500 mt-1">
+                    Hanya info kelayakan untuk pemilik toko; tidak mengurangi atau mengalikan stok unit alat.
+                  </p>
                 </div>
                 <div>
                   <label className="block font-bold text-stone-700 mb-1">Pengalaman Pakai Alat</label>
                   <select
                     value={experience}
                     onChange={(e) => setExperience(e.target.value)}
-                    className="w-full p-2.5 bg-[#f4f2eb] border border-stone-300"
+                    className="w-full min-h-[42px] p-2.5 bg-[#f4f2eb] border border-stone-300"
                   >
                     <option value="Pemula (Perlu Panduan Singkat)">Pemula (Perlu Panduan)</option>
                     <option value="Pernah Pakai">Pernah Pakai</option>
@@ -470,7 +480,7 @@ export default function CheckoutPage() {
                     <button
                       onClick={() => handleSubmitRequest(vendorName, items)}
                       disabled={submittingVendor === vendorName}
-                      className="w-full py-3 bg-[#1d3a28] hover:bg-[#152a1b] text-white font-bold uppercase tracking-wider transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-md disabled:opacity-50 text-xs"
+                      className="w-full min-h-[44px] py-3 bg-[#1d3a28] hover:bg-[#152a1b] text-white font-bold uppercase tracking-wider transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-md disabled:opacity-50 text-[clamp(0.7rem,1.1vw,0.8rem)]"
                     >
                       <Send className="w-4 h-4 text-[#c5922e]" />
                       {submittingVendor === vendorName

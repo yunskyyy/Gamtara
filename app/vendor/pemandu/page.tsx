@@ -24,6 +24,8 @@ import { useAuth } from "@/lib/context/auth-context";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Toast, ToastType } from "@/components/ui/toast";
 import { RolePortalShell, type PortalNavItem } from "@/components/layout/role-portal-shell";
+import { AnalyticsChart } from "@/components/ui/analytics-chart";
+import { aggregateByPeriod } from "@/lib/utils/analytics-utils";
 import {
   ACCOUNT_STATUS,
   GUIDE_REQUEST_STATUS,
@@ -50,6 +52,7 @@ export default function PemanduDashboardPage() {
   const { user, isLoaded } = useAuth();
   const { guideRequests, runGuideAction, refreshBookings } = useBooking();
   const [activeNav, setActiveNav] = React.useState("overview");
+  const [chartGranularity, setChartGranularity] = React.useState<"month" | "week">("month");
 
   // 1. Profil Pemandu (dibuat sekali, diedit terpisah dari CRUD tarif)
   const [languages, setLanguages] = React.useState("Bahasa Indonesia");
@@ -166,6 +169,28 @@ export default function PemanduDashboardPage() {
   const totalGross = paidOrCompleted.reduce((s, r) => s + Number(r.price || 0), 0);
   const totalFee = paidOrCompleted.reduce((s, r) => s + Number(r.platformFee || 0), 0);
   const totalNet = paidOrCompleted.reduce((s, r) => s + Number(r.netAmount || 0), 0);
+
+  const guideTimeChart = aggregateByPeriod(
+    paidOrCompleted.map((r) => ({
+      dateStr: r.tourDate,
+      gross: Number(r.price || 0),
+      net: Number(r.netAmount || 0),
+    })),
+    chartGranularity
+  );
+
+  const guideSpotChart = spotRates.map((sr) => {
+    const spotReqs = paidOrCompleted.filter((r) => r.selectedDestination === sr.spot);
+    const spotGross = spotReqs.reduce((s, r) => s + Number(r.price || 0), 0);
+    const split = splitPlatformRevenue(spotGross);
+    return {
+      key: sr.spot,
+      label: sr.spot,
+      gross: split.gross,
+      net: split.netAmount,
+      count: spotReqs.length,
+    };
+  });
 
   const handleSaveProfileOnly = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -284,7 +309,7 @@ export default function PemanduDashboardPage() {
           </div>
           <button
             onClick={() => setActiveNav("tarif")}
-            className="px-3.5 py-2 bg-[#1d3a28] text-white font-mono text-[10px] font-bold uppercase shrink-0 cursor-pointer"
+            className="px-3.5 min-h-[40px] bg-[#1d3a28] text-white font-mono text-[10px] font-bold uppercase shrink-0 cursor-pointer"
           >
             Atur Tarif Spot
           </button>
@@ -318,6 +343,52 @@ export default function PemanduDashboardPage() {
                 {completedTours} Selesai • {pendingCount} Baru
               </p>
             </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-stone-300 p-3">
+            <span className="font-mono text-[11px] font-bold uppercase text-stone-700">
+              {"// Visualisasi Pendapatan Pemandu"}
+            </span>
+            <div className="flex border border-stone-300">
+              <button
+                type="button"
+                onClick={() => setChartGranularity("month")}
+                className={`px-3 min-h-[40px] font-mono text-[11px] font-bold uppercase cursor-pointer ${
+                  chartGranularity === "month"
+                    ? "bg-[#1d3a28] text-white"
+                    : "bg-[#f4f2eb] text-stone-700"
+                }`}
+              >
+                Per Bulan
+              </button>
+              <button
+                type="button"
+                onClick={() => setChartGranularity("week")}
+                className={`px-3 min-h-[40px] font-mono text-[11px] font-bold uppercase cursor-pointer ${
+                  chartGranularity === "week"
+                    ? "bg-[#1d3a28] text-white"
+                    : "bg-[#f4f2eb] text-stone-700"
+                }`}
+              >
+                Per Minggu
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <AnalyticsChart
+              title={`Tren Pendapatan Tur (${chartGranularity === "month" ? "Per Bulan" : "Per Minggu"})`}
+              subtitle="Pendapatan kotor & bersih (90%) dari tur terbayar / selesai"
+              data={guideTimeChart}
+              variant="line"
+            />
+            <AnalyticsChart
+              title="Statistik Pendapatan Per Spot Wisata"
+              subtitle="Performa masing-masing spot wisata yang dikuasai"
+              data={guideSpotChart}
+              variant="bar"
+              emptyMessage="Belum ada tarif spot atau transaksi tur terdaftar."
+            />
           </div>
 
           <div className="bg-white border border-stone-300 p-5 space-y-3 text-xs">
@@ -472,12 +543,13 @@ export default function PemanduDashboardPage() {
               <div>
                 <label className="block font-bold mb-1">Tarif Pemandu untuk Spot Ini (Rp)</label>
                 <input
-                  type="number"
-                  min={50000}
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
                   required
                   value={formSpotPrice}
-                  onChange={(e) => setFormSpotPrice(e.target.value)}
-                  className="w-full p-2.5 bg-white border border-stone-300"
+                  onChange={(e) => setFormSpotPrice(e.target.value.replace(/\D/g, ""))}
+                  className="w-full p-2.5 min-h-[42px] bg-white border border-stone-300 font-mono"
                 />
               </div>
               <div className="flex gap-2">
@@ -488,14 +560,14 @@ export default function PemanduDashboardPage() {
                       setEditingSpotName(null);
                       setFormSpotPrice("150000");
                     }}
-                    className="px-4 py-2.5 border border-stone-400 font-mono font-bold uppercase cursor-pointer"
+                    className="px-4 min-h-[42px] border border-stone-400 font-mono font-bold uppercase cursor-pointer"
                   >
                     Batal
                   </button>
                 )}
                 <button
                   type="submit"
-                  className="flex-1 py-2.5 bg-[#1d3a28] text-white font-mono font-bold uppercase flex items-center justify-center gap-1 cursor-pointer"
+                  className="flex-1 min-h-[42px] bg-[#1d3a28] text-white font-mono text-[clamp(0.7rem,1.1vw,0.8rem)] font-bold uppercase flex items-center justify-center gap-1 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" /> {editingSpotName ? "Update Tarif" : "Simpan Tarif Spot"}
                 </button>
@@ -561,7 +633,7 @@ export default function PemanduDashboardPage() {
             <button
               type="button"
               onClick={() => void persistBlockedDates([...blockedDates, newBlockedDate])}
-              className="px-4 py-2.5 bg-[#1d3a28] text-white font-mono font-bold uppercase cursor-pointer"
+              className="px-4 min-h-[42px] bg-[#1d3a28] text-white font-mono font-bold uppercase cursor-pointer"
             >
               + Tandai Tidak Tersedia
             </button>
@@ -600,7 +672,7 @@ export default function PemanduDashboardPage() {
               </div>
               <div>
                 <label className="block font-bold text-stone-700 mb-1">Pengalaman (Tahun)</label>
-                <input type="number" min={0} value={experienceYears} onChange={(e) => setExperienceYears(e.target.value)} className="w-full p-2.5 border border-stone-300" />
+                <input type="text" inputMode="numeric" pattern="[0-9]*" value={experienceYears} onChange={(e) => setExperienceYears(e.target.value.replace(/\D/g, "").slice(0, 2))} className="w-full p-2.5 min-h-[42px] border border-stone-300 font-mono" />
               </div>
             </div>
             <div>
@@ -636,7 +708,7 @@ export default function PemanduDashboardPage() {
                 })}
               </div>
             </div>
-            <button type="submit" disabled={isSaving} className="w-full py-3 bg-[#1d3a28] hover:bg-[#152a1b] text-white font-bold uppercase tracking-wider mt-2 disabled:opacity-50 cursor-pointer">
+            <button type="submit" disabled={isSaving} className="w-full min-h-[44px] py-3 bg-[#1d3a28] hover:bg-[#152a1b] text-white font-bold text-[clamp(0.75rem,1.1vw,0.85rem)] uppercase tracking-wider mt-2 disabled:opacity-50 cursor-pointer">
               {isSaving ? "Menyimpan..." : "Simpan Profil Pemandu"}
             </button>
           </form>

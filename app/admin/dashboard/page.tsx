@@ -18,10 +18,17 @@ import {
   DollarSign,
   Send,
   Ban,
+  ClipboardList,
 } from "lucide-react";
 import { useAuth, type UserProfile } from "@/lib/context/auth-context";
-import { useBooking, type DisputeItem } from "@/lib/context/booking-context";
+import {
+  useBooking,
+  type DisputeItem,
+  type StoreOrderGroup,
+} from "@/lib/context/booking-context";
 import { useTourism } from "@/lib/context/tourism-context";
+import { AnalyticsChart } from "@/components/ui/analytics-chart";
+import { aggregateByPeriod, type ChartDatum } from "@/lib/utils/analytics-utils";
 import {
   RolePortalShell,
   type PortalNavItem,
@@ -35,6 +42,7 @@ import {
   ITEM_REQUEST_STATUS,
   PAYOUT_STATUS,
   USER_ROLE,
+  getBookingStatusLabel,
   normalizeGuideRequestStatus,
   splitPlatformRevenue,
   type UserRole,
@@ -88,6 +96,9 @@ export default function AdminDashboardPage() {
   const supabase = React.useMemo(() => getSupabaseBrowserClient(), []);
 
   const [activeNav, setActiveNav] = React.useState("overview");
+  const [chartGranularity, setChartGranularity] = React.useState<"month" | "week">("month");
+  const [auditTab, setAuditTab] = React.useState<"transaksi" | "alat" | "pemandu" | "peminjam">("transaksi");
+  const [selectedAuditOrder, setSelectedAuditOrder] = React.useState<StoreOrderGroup | null>(null);
   const [roleFilter, setRoleFilter] = React.useState<"all" | UserRole>("all");
   const [selectedStoreId, setSelectedStoreId] = React.useState<string>("all");
   const [selectedGuideId, setSelectedGuideId] = React.useState<string>("all");
@@ -300,8 +311,51 @@ export default function AdminDashboardPage() {
   const filteredGuideFee = filteredGuideReqs.reduce((s, r) => s + r.platformFee, 0);
   const filteredGuideNet = filteredGuideReqs.reduce((s, r) => s + r.netAmount, 0);
 
+  // Agregasi Grafik Visual: Per Bulan / Per Minggu, Per Alat, Per Tempat / Pemandu
+  const overallTimeChart: ChartDatum[] = aggregateByPeriod(
+    [
+      ...paidStoreOrders.map((o) => ({
+        dateStr: o.startDate,
+        gross: o.totalPrice,
+        net: o.netAmount,
+      })),
+      ...paidGuideReqs.map((r) => ({
+        dateStr: r.tourDate,
+        gross: r.price,
+        net: r.netAmount,
+      })),
+    ],
+    chartGranularity
+  );
+
+  const perToolChart: ChartDatum[] = perProductFinance
+    .filter((p) => p.gross > 0 || p.count > 0)
+    .sort((a, b) => b.gross - a.gross)
+    .slice(0, 8)
+    .map((p) => ({
+      key: p.tool.id,
+      label: p.tool.name,
+      gross: p.gross,
+      net: p.netAmount,
+      count: p.count,
+    }));
+
+  const perPlaceMap = new Map<string, ChartDatum>();
+  for (const r of filteredGuideReqs) {
+    const key = r.selectedDestination || "Lainnya";
+    const cur = perPlaceMap.get(key) || { key, label: key, gross: 0, net: 0, count: 0 };
+    cur.gross += r.price;
+    cur.net += r.netAmount;
+    cur.count += 1;
+    perPlaceMap.set(key, cur);
+  }
+  const perPlaceChart: ChartDatum[] = Array.from(perPlaceMap.values()).sort(
+    (a, b) => b.gross - a.gross
+  );
+
   const navItems: PortalNavItem[] = [
-    { id: "overview", label: "Statistik & Keuangan", icon: <LayoutDashboard className="w-4 h-4" /> },
+    { id: "overview", label: "Statistik & Grafik", icon: <LayoutDashboard className="w-4 h-4" /> },
+    { id: "audit", label: "Audit Transaksi & Aset", icon: <ClipboardList className="w-4 h-4" />, badge: storeOrders.length },
     { id: "users", label: "Manajemen Pengguna", icon: <Users className="w-4 h-4" />, badge: registeredUsers.length },
     { id: "kyc", label: "Verifikasi Mitra (KYC)", icon: <UserCheck className="w-4 h-4" />, badge: pendingMitra.length },
     { id: "catalog", label: "Master & Request Barang", icon: <PackageCheck className="w-4 h-4" />, badge: pendingItemRequests.length },
@@ -310,6 +364,10 @@ export default function AdminDashboardPage() {
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (newNik && !/^\d{16}$/.test(newNik)) {
+      alert("NIK harus tepat 16 digit angka (tanpa huruf/simbol).");
+      return;
+    }
     setIsCreatingUser(true);
     try {
       const res = await fetch("/api/admin/users", {
@@ -465,6 +523,66 @@ export default function AdminDashboardPage() {
             </div>
           </div>
 
+          {/* Grafik Visual Riwayat: Per Bulan / Per Minggu, Per Alat, & Per Tempat */}
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-stone-300 p-4">
+              <div>
+                <h3 className="font-mono text-xs font-bold uppercase text-[#1d3a28]">
+                  Visualisasi Riwayat & Kinerja Pendapatan
+                </h3>
+                <p className="text-[11px] text-stone-500">
+                  Pilih agregasi waktu bulanan atau mingguan untuk melihat tren pendapatan kotor & bersih.
+                </p>
+              </div>
+              <div className="flex border border-stone-300">
+                <button
+                  type="button"
+                  onClick={() => setChartGranularity("month")}
+                  className={`px-3.5 min-h-[40px] font-mono text-xs font-bold uppercase cursor-pointer ${
+                    chartGranularity === "month"
+                      ? "bg-[#1d3a28] text-white"
+                      : "bg-[#f4f2eb] text-stone-700"
+                  }`}
+                >
+                  Per Bulan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChartGranularity("week")}
+                  className={`px-3.5 min-h-[40px] font-mono text-xs font-bold uppercase cursor-pointer ${
+                    chartGranularity === "week"
+                      ? "bg-[#1d3a28] text-white"
+                      : "bg-[#f4f2eb] text-stone-700"
+                  }`}
+                >
+                  Per Minggu
+                </button>
+              </div>
+            </div>
+
+            <AnalyticsChart
+              title={`Grafik Pendapatan Keseluruhan (${chartGranularity === "month" ? "Bulanan" : "Mingguan"})`}
+              subtitle="Gabungan sewa alat toko + jasa pemandu wisata"
+              data={overallTimeChart}
+              variant="line"
+            />
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <AnalyticsChart
+                title="Grafik Pendapatan Per Alat (Top Unit)"
+                subtitle={selectedStoreId === "all" ? "Semua toko" : "Toko terpilih"}
+                data={perToolChart}
+                variant="bar"
+              />
+              <AnalyticsChart
+                title="Grafik Pendapatan Per Tempat / Destinasi Pemandu"
+                subtitle={selectedGuideId === "all" ? "Semua pemandu" : "Pemandu terpilih"}
+                data={perPlaceChart}
+                variant="bar"
+              />
+            </div>
+          </div>
+
           {/* Filter Rinci Per Toko Barang & Per Barang */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="bg-white border border-stone-300 p-5 space-y-4">
@@ -559,14 +677,162 @@ export default function AdminDashboardPage() {
           <div className="bg-white border border-stone-300 p-5 flex flex-wrap gap-4 justify-between items-center text-xs font-mono">
             <span>Total Pengguna: <strong>{registeredUsers.length}</strong> ({customers.length} Wisatawan • {vendors.length} Toko • {guideUsers.length} Pemandu)</span>
             <div className="flex flex-wrap gap-2">
-              <button onClick={() => setActiveNav("kyc")} className="px-3 py-1.5 bg-[#f4f2eb] border border-stone-300 font-bold cursor-pointer">
+              <button onClick={() => setActiveNav("audit")} className="px-3 min-h-[40px] bg-[#1d3a28] text-white font-bold cursor-pointer">
+                Buka Audit Transaksi & Aset
+              </button>
+              <button onClick={() => setActiveNav("kyc")} className="px-3 min-h-[40px] bg-[#f4f2eb] border border-stone-300 font-bold cursor-pointer">
                 Antrean KYC ({pendingMitra.length})
               </button>
-              <button onClick={() => setActiveNav("disputes")} className="px-3 py-1.5 bg-rose-50 border border-rose-200 text-rose-800 font-bold cursor-pointer">
+              <button onClick={() => setActiveNav("disputes")} className="px-3 min-h-[40px] bg-rose-50 border border-rose-200 text-rose-800 font-bold cursor-pointer">
                 Sengketa ({activeDisputes.length}) • Payout ({scheduledPayouts.length})
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {activeNav === "audit" && (
+        <div className="bg-white border border-stone-300 p-5 sm:p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-stone-200 pb-4">
+            <div>
+              <h2 className="font-mono text-xs font-bold uppercase text-[#1d3a28]">
+                Audit Terpisah SuperAdmin (RBAC Detail View)
+              </h2>
+              <p className="text-[11px] text-stone-500">
+                Pantau detail transaksi, item yang dipinjamkan, inventori alat, pemandu, dan peminjam secara terpisah.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2 text-[11px] font-mono font-bold">
+              {(
+                [
+                  ["transaksi", `Transaksi & Item (${storeOrders.length})`],
+                  ["alat", `Alat / Inventori (${tools.length})`],
+                  ["pemandu", `Pemandu (${guides.length})`],
+                  ["peminjam", `Peminjam (${customers.length})`],
+                ] as const
+              ).map(([tabId, label]) => (
+                <button
+                  key={tabId}
+                  onClick={() => setAuditTab(tabId)}
+                  className={`px-3 min-h-[40px] border uppercase cursor-pointer ${
+                    auditTab === tabId
+                      ? "bg-[#1d3a28] text-white border-[#1d3a28]"
+                      : "bg-[#f4f2eb] text-stone-700 border-stone-300"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {auditTab === "transaksi" && (
+            <div className="space-y-3 text-xs">
+              {storeOrders.length === 0 ? (
+                <p className="font-mono text-stone-500 py-4">Belum ada transaksi tercatat.</p>
+              ) : (
+                storeOrders.map((ord) => (
+                  <div key={ord.bookingId} className="p-4 bg-[#f4f2eb] border border-stone-300 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                    <div>
+                      <p className="font-bold text-sm text-stone-900">
+                        {ord.orderId} — Peminjam: {ord.clientName}
+                      </p>
+                      <p className="font-mono text-stone-600">
+                        Toko: {ord.ownerName} • Jadwal: {ord.startDate} s/d {ord.endDate}
+                      </p>
+                      <p className="text-stone-700 mt-0.5">
+                        <strong>Item Dipinjamkan ({ord.items.length}):</strong>{" "}
+                        {ord.items.map((i) => i.name).join(", ")}
+                      </p>
+                      <p className="font-mono text-[11px] text-[#1d3a28] mt-1 font-bold">
+                        Total: Rp {ord.totalPrice.toLocaleString("id-ID")} (Bersih Toko: Rp {ord.netAmount.toLocaleString("id-ID")}) • {getBookingStatusLabel(ord.status)}
+                      </p>
+                    </div>
+                    <button
+                      onClick={() => setSelectedAuditOrder(ord)}
+                      className="px-3.5 min-h-[40px] bg-white border border-stone-800 text-stone-900 font-mono text-[11px] font-bold uppercase flex items-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      <Eye className="w-3.5 h-3.5" /> Detail Audit
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {auditTab === "alat" && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              {tools.map((t) => (
+                <div key={t.id} className="p-3.5 bg-[#f4f2eb] border border-stone-300 flex gap-3 items-center">
+                  <img src={t.img} alt={t.name} className="w-16 h-16 object-cover border border-stone-300 shrink-0 bg-white" />
+                  <div className="min-w-0 flex-1">
+                    <p className="font-bold text-sm truncate">{t.name}</p>
+                    <p className="font-mono text-[11px] text-stone-600">
+                      Toko: {t.ownerName} • Kategori: {t.category}
+                    </p>
+                    <p className="font-mono text-[11px] text-[#1d3a28] font-bold">
+                      Rp {t.price.toLocaleString("id-ID")}/hari • {t.sizeType || "Standar"} • {t.rentCount}x sewa
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {auditTab === "pemandu" && (
+            <div className="space-y-3 text-xs">
+              {guides.length === 0 ? (
+                <p className="font-mono text-stone-500 py-4">Belum ada pemandu aktif terdaftar.</p>
+              ) : (
+                guides.map((g) => (
+                  <div key={g.id} className="p-4 bg-[#f4f2eb] border border-stone-300 flex flex-col sm:flex-row justify-between gap-3">
+                    <div>
+                      <p className="font-bold text-sm">{g.name} ({g.lang})</p>
+                      <p className="font-mono text-stone-600">
+                        Pengalaman: {g.experienceYears || 0} thn • Tur Selesai: {g.completedTours}x • Status: {g.status}
+                      </p>
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {(g.spotRates || []).map((sr) => (
+                          <span key={sr.spot} className="px-2 py-0.5 bg-white border border-stone-300 font-mono text-[10px]">
+                            {sr.spot}: Rp {Number(sr.price).toLocaleString("id-ID")}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="font-mono text-[11px] text-stone-600 shrink-0">
+                      Tgl Blokir: {g.blockedDates && g.blockedDates.length > 0 ? g.blockedDates.join(", ") : "Tidak ada"}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {auditTab === "peminjam" && (
+            <div className="space-y-2.5 text-xs">
+              {customers.map((c) => {
+                const cOrders = storeOrders.filter((o) => o.clientName === c.name);
+                const cGuides = guideRequests.filter((r) => r.clientName === c.name);
+                const totalSpend =
+                  cOrders.reduce((s, o) => s + o.totalPrice, 0) +
+                  cGuides.reduce((s, r) => s + r.price, 0);
+                return (
+                  <div key={c.id} className="p-3.5 bg-[#f4f2eb] border border-stone-300 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
+                    <div>
+                      <p className="font-bold text-sm">{c.name}</p>
+                      <p className="font-mono text-stone-600">
+                        {c.email} • NIK: {c.nik || "-"} • {c.phone || "-"} • Status: <strong>{c.status}</strong>
+                      </p>
+                    </div>
+                    <div className="font-mono text-[11px] text-right">
+                      <span className="block">{cOrders.length} order alat • {cGuides.length} request pemandu</span>
+                      <strong className="text-[#1d3a28]">Total Nilai: Rp {totalSpend.toLocaleString("id-ID")}</strong>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -1148,44 +1414,108 @@ export default function AdminDashboardPage() {
         </div>
       )}
 
-      {/* Modal Tambah User oleh SuperAdmin (Otomatis ACTIVE + Tombol Mata Password) */}
+      {/* Modal Audit Detail Transaksi */}
+      {selectedAuditOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/80 backdrop-blur-sm">
+          <div className="w-full max-w-xl bg-[#f4f2eb] border border-stone-800 p-6 space-y-4 max-h-[90vh] overflow-y-auto text-xs">
+            <div className="flex justify-between items-center border-b border-stone-300 pb-3">
+              <h3 className="font-mono text-sm font-extrabold uppercase">
+                Detail Audit Transaksi: {selectedAuditOrder.orderId}
+              </h3>
+              <button onClick={() => setSelectedAuditOrder(null)} className="p-2 cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+            <div className="bg-white p-4 border border-stone-300 space-y-1.5 font-mono">
+              <p><strong>Peminjam:</strong> {selectedAuditOrder.clientName}</p>
+              <p><strong>Toko Penyedia:</strong> {selectedAuditOrder.ownerName}</p>
+              <p><strong>Jadwal:</strong> {selectedAuditOrder.startDate} s/d {selectedAuditOrder.endDate}</p>
+              <p><strong>Status:</strong> {getBookingStatusLabel(selectedAuditOrder.status)}</p>
+              <p><strong>Metode & Lokasi:</strong> {selectedAuditOrder.deliveryType || "pickup"} • {selectedAuditOrder.agreedLocation || selectedAuditOrder.meetingPoint || "-"}</p>
+            </div>
+            <div className="bg-white p-4 border border-stone-300 space-y-1.5">
+              <p className="font-mono text-[10px] font-bold uppercase text-stone-500">Kuesioner Peminjam</p>
+              <p>Tujuan: <strong>{selectedAuditOrder.questionnaire?.destination || "-"}</strong></p>
+              <p>Peserta Rombongan: <strong>{selectedAuditOrder.questionnaire?.participants || "-"}</strong> (metadata kelayakan)</p>
+              <p>Pengalaman: {selectedAuditOrder.questionnaire?.experience || "-"}</p>
+              {selectedAuditOrder.questionnaire?.notes && <p>Catatan: {selectedAuditOrder.questionnaire.notes}</p>}
+            </div>
+            <div className="bg-white p-4 border border-stone-300 space-y-1.5">
+              <p className="font-mono text-[10px] font-bold uppercase text-stone-500">Item Dipinjamkan ({selectedAuditOrder.items.length} Unit)</p>
+              {selectedAuditOrder.items.map((it) => (
+                <div key={it.id} className="flex justify-between font-mono border-b border-stone-100 py-1">
+                  <span>{it.name}</span>
+                  <span>Rp {it.price.toLocaleString("id-ID")}/hari</span>
+                </div>
+              ))}
+              <div className="pt-2 font-mono space-y-0.5 text-[11px]">
+                <div className="flex justify-between"><span>Kotor (Total Bayar):</span><strong>Rp {selectedAuditOrder.totalPrice.toLocaleString("id-ID")}</strong></div>
+                <div className="flex justify-between text-rose-700"><span>Fee Platform (10%):</span><strong>Rp {selectedAuditOrder.platformFee.toLocaleString("id-ID")}</strong></div>
+                <div className="flex justify-between text-[#1d3a28]"><span>Bersih Toko (90%):</span><strong>Rp {selectedAuditOrder.netAmount.toLocaleString("id-ID")}</strong></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Tambah User oleh SuperAdmin (Otomatis ACTIVE + Tombol Mata Password + Validasi NIK Angka) */}
       {isAddUserOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/80 backdrop-blur-sm">
           <div className="w-full max-w-md bg-[#f4f2eb] border border-stone-800 p-6 space-y-4 max-h-[90vh] overflow-y-auto text-xs">
             <div className="flex justify-between items-center border-b border-stone-300 pb-3">
               <h3 className="font-mono text-sm font-extrabold uppercase">Tambah User Baru (Langsung Aktif)</h3>
-              <button onClick={() => setIsAddUserOpen(false)} className="cursor-pointer"><X className="w-4 h-4" /></button>
+              <button onClick={() => setIsAddUserOpen(false)} className="p-1.5 cursor-pointer"><X className="w-4 h-4" /></button>
             </div>
             <form onSubmit={handleCreateUser} className="space-y-3">
               <div>
                 <label className="block font-bold mb-1">Peran Akun</label>
-                <select value={newRole} onChange={(e) => setNewRole(e.target.value as UserRole)} className="w-full p-2 bg-white border border-stone-300 font-bold">
+                <select value={newRole} onChange={(e) => setNewRole(e.target.value as UserRole)} className="w-full min-h-[42px] p-2 bg-white border border-stone-300 font-bold">
                   <option value={USER_ROLE.CUSTOMER}>Wisatawan</option>
                   <option value={USER_ROLE.VENDOR}>Penyedia Alat</option>
                   <option value={USER_ROLE.GUIDE}>Pemandu Wisata</option>
                   <option value={USER_ROLE.ADMIN}>SuperAdmin</option>
                 </select>
               </div>
-              <div><label className="block font-bold mb-1">Nama Lengkap</label><input type="text" required value={newName} onChange={(e) => setNewName(e.target.value)} className="w-full p-2 bg-white border border-stone-300" /></div>
-              <div className="grid grid-cols-2 gap-2">
-                <div><label className="block font-bold mb-1">NIK</label><input type="text" value={newNik} onChange={(e) => setNewNik(e.target.value)} className="w-full p-2 bg-white border border-stone-300" /></div>
-                <div><label className="block font-bold mb-1">Telepon</label><input type="text" value={newPhone} onChange={(e) => setNewPhone(e.target.value)} className="w-full p-2 bg-white border border-stone-300" /></div>
+              <div><label className="block font-bold mb-1">Nama Lengkap</label><input type="text" required value={newName} onChange={(e) => setNewName(e.target.value)} className="w-full min-h-[42px] p-2 bg-white border border-stone-300" /></div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-bold mb-1">NIK (16 Digit Angka)</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]{16}"
+                    maxLength={16}
+                    value={newNik}
+                    onChange={(e) => setNewNik(e.target.value.replace(/\D/g, "").slice(0, 16))}
+                    placeholder="Hanya 16 digit angka"
+                    className="w-full min-h-[42px] p-2 bg-white border border-stone-300 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">Telepon</label>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    value={newPhone}
+                    onChange={(e) => setNewPhone(e.target.value.replace(/[^\d+]/g, "").slice(0, 15))}
+                    placeholder="08xxxxxxxxxx"
+                    className="w-full min-h-[42px] p-2 bg-white border border-stone-300 font-mono"
+                  />
+                </div>
               </div>
               <div className="grid grid-cols-2 gap-2">
-                <div><label className="block font-bold mb-1">Asal Kota</label><input type="text" value={newOrigin} onChange={(e) => setNewOrigin(e.target.value)} className="w-full p-2 bg-white border border-stone-300" /></div>
+                <div><label className="block font-bold mb-1">Asal Kota</label><input type="text" value={newOrigin} onChange={(e) => setNewOrigin(e.target.value)} className="w-full min-h-[42px] p-2 bg-white border border-stone-300" /></div>
                 <div>
                   <label className="block font-bold mb-1">Gender</label>
-                  <select value={newGender} onChange={(e) => setNewGender(e.target.value as "Laki-laki" | "Perempuan")} className="w-full p-2 bg-white border border-stone-300">
+                  <select value={newGender} onChange={(e) => setNewGender(e.target.value as "Laki-laki" | "Perempuan")} className="w-full min-h-[42px] p-2 bg-white border border-stone-300">
                     <option value="Laki-laki">Laki-laki</option>
                     <option value="Perempuan">Perempuan</option>
                   </select>
                 </div>
               </div>
-              <div><label className="block font-bold mb-1">Alamat</label><input type="text" value={newAddress} onChange={(e) => setNewAddress(e.target.value)} className="w-full p-2 bg-white border border-stone-300" /></div>
+              <div><label className="block font-bold mb-1">Alamat</label><input type="text" value={newAddress} onChange={(e) => setNewAddress(e.target.value)} className="w-full min-h-[42px] p-2 bg-white border border-stone-300" /></div>
               {newRole === USER_ROLE.VENDOR && (
-                <div><label className="block font-bold mb-1">Nama Toko</label><input type="text" required value={newStoreName} onChange={(e) => setNewStoreName(e.target.value)} className="w-full p-2 bg-white border border-stone-300" /></div>
+                <div><label className="block font-bold mb-1">Nama Toko</label><input type="text" required value={newStoreName} onChange={(e) => setNewStoreName(e.target.value)} className="w-full min-h-[42px] p-2 bg-white border border-stone-300" /></div>
               )}
-              <div><label className="block font-bold mb-1">Email</label><input type="email" required value={newEmail} onChange={(e) => setNewEmail(e.target.value)} className="w-full p-2 bg-white border border-stone-300" /></div>
+              <div><label className="block font-bold mb-1">Email</label><input type="email" required value={newEmail} onChange={(e) => setNewEmail(e.target.value)} className="w-full min-h-[42px] p-2 bg-white border border-stone-300" /></div>
               <div>
                 <label className="block font-bold mb-1">Kata Sandi (Min. 6 Karakter)</label>
                 <div className="relative">
@@ -1195,18 +1525,18 @@ export default function AdminDashboardPage() {
                     minLength={6}
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
-                    className="w-full pl-2 pr-9 py-2 bg-white border border-stone-300"
+                    className="w-full min-h-[42px] pl-2 pr-10 py-2 bg-white border border-stone-300"
                   />
                   <button
                     type="button"
                     onClick={() => setShowNewPassword((v) => !v)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-500 hover:text-stone-900 cursor-pointer"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-500 hover:text-stone-900 cursor-pointer p-1"
                   >
                     {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
               </div>
-              <button type="submit" disabled={isCreatingUser} className="w-full py-3 bg-[#1d3a28] text-white font-mono font-bold uppercase cursor-pointer disabled:opacity-50">
+              <button type="submit" disabled={isCreatingUser} className="w-full min-h-[44px] py-3 bg-[#1d3a28] text-white font-mono font-bold uppercase cursor-pointer disabled:opacity-50">
                 {isCreatingUser ? "Membuat Akun..." : "Buat Akun & Aktifkan Otomatis"}
               </button>
             </form>

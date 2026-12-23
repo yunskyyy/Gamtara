@@ -93,6 +93,15 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const cleanNik = nik.replace(/\D/g, "");
+  if (nik.trim() && !/^\d{16}$/.test(cleanNik)) {
+    return NextResponse.json(
+      { success: false, message: "Format NIK tidak valid. Jika diisi, NIK wajib tepat 16 digit angka." },
+      { status: 400 }
+    );
+  }
+  const cleanPhone = phone.replace(/[^\d+]/g, "").slice(0, 15);
+
   if (role === USER_ROLE.VENDOR && !storeName.trim()) {
     return NextResponse.json(
       { success: false, message: "Nama Toko wajib diisi untuk Penyedia Alat." },
@@ -110,8 +119,8 @@ export async function POST(req: NextRequest) {
     email_confirm: true,
     user_metadata: {
       full_name: name,
-      nik,
-      phone,
+      nik: cleanNik,
+      phone: cleanPhone,
       origin,
       address,
       gender,
@@ -135,10 +144,10 @@ export async function POST(req: NextRequest) {
     [
       {
         id: newUserId,
-        nik: nik || null,
+        nik: cleanNik || null,
         email,
         full_name: name,
-        phone,
+        phone: cleanPhone,
         origin,
         address,
         gender,
