@@ -1,6 +1,6 @@
 /**
  * GAMTARA SIZE & DIMENSION PRESETS
- * Standar ukuran peralatan bahari & outdoor agar konsisten antara Vendor & Wisatawan.
+ * Label ukuran bersifat murni tipe ukuran (tanpa menyebut nama barang agar tidak membingungkan).
  */
 
 export type SizeSchemaType =
@@ -11,7 +11,8 @@ export type SizeSchemaType =
   | "mask_traditional"
   | "mask_full_face"
   | "wetsuit"
-  | "dimensions";
+  | "dimensions"
+  | "capacity";
 
 export interface SizeOption {
   code: string;
@@ -20,67 +21,71 @@ export interface SizeOption {
 }
 
 export const SIZE_SCHEMA_LABELS: Record<SizeSchemaType, string> = {
-  none: "Tidak Ada Ukuran Khusus",
-  fins_full_foot: "Fins Full Foot (Tumit Tertutup - EU)",
-  fins_open_heel: "Fins Open Heel (Tali Adjustable)",
-  fins_kids: "Fins Anak (Kids)",
-  mask_traditional: "Masker Snorkeling Tradisional",
-  mask_full_face: "Masker Snorkeling Full Face",
-  wetsuit: "Baju Selam / Wetsuit / Pelampung",
-  dimensions: "Dimensi / Kapasitas (P x L x T / Liter)",
+  none: "Tidak Memakai Ukuran",
+  fins_full_foot: "Nomor Sepatu EU (XS 35–36 s/d XXL 45–46)",
+  fins_open_heel: "Rentang Adjustable EU (S/M, M/L, L/XL)",
+  fins_kids: "Ukuran Anak EU (27–30, 31–33, 34–36)",
+  mask_traditional: "Fit Wajah (All Size / Narrow Fit / Junior)",
+  mask_full_face: "Ukuran Wajah cm (XS <10, S/M 10–12, L/XL >12)",
+  wetsuit: "Ukuran Pakaian (XS–XXL: Tinggi, Berat, Lingkar Dada)",
+  dimensions: "Dimensi Fisik (Panjang × Lebar × Tinggi cm)",
+  capacity: "Kapasitas (Liter / Orang)",
 };
 
-export const SIZE_PRESETS: Record<Exclude<SizeSchemaType, "none" | "dimensions">, SizeOption[]> = {
+export const SIZE_PRESETS: Record<
+  Exclude<SizeSchemaType, "none" | "dimensions" | "capacity">,
+  SizeOption[]
+> = {
   fins_full_foot: [
-    { code: "XS", label: "XS (EU 35–36)", detail: "Full Foot • Nomor Sepatu EU 35–36" },
-    { code: "S", label: "S (EU 37–38)", detail: "Full Foot • Nomor Sepatu EU 37–38" },
-    { code: "M", label: "M (EU 39–40)", detail: "Full Foot • Nomor Sepatu EU 39–40" },
-    { code: "L", label: "L (EU 41–42)", detail: "Full Foot • Nomor Sepatu EU 41–42" },
-    { code: "XL", label: "XL (EU 43–44)", detail: "Full Foot • Nomor Sepatu EU 43–44" },
-    { code: "XXL", label: "XXL (EU 45–46)", detail: "Full Foot • Nomor Sepatu EU 45–46" },
+    { code: "XS", label: "XS (EU 35–36)", detail: "Full Foot • EU 35–36" },
+    { code: "S", label: "S (EU 37–38)", detail: "Full Foot • EU 37–38" },
+    { code: "M", label: "M (EU 39–40)", detail: "Full Foot • EU 39–40" },
+    { code: "L", label: "L (EU 41–42)", detail: "Full Foot • EU 41–42" },
+    { code: "XL", label: "XL (EU 43–44)", detail: "Full Foot • EU 43–44" },
+    { code: "XXL", label: "XXL (EU 45–46)", detail: "Full Foot • EU 45–46" },
   ],
   fins_open_heel: [
-    { code: "S/M", label: "S/M (EU 37–40)", detail: "Open Heel • Adjustable EU 37–40" },
-    { code: "M/L", label: "M/L (EU 40–43)", detail: "Open Heel • Adjustable EU 40–43" },
-    { code: "L/XL", label: "L/XL (EU 43–46)", detail: "Open Heel • Adjustable EU 43–46" },
+    { code: "S/M", label: "S/M (EU 37–40)", detail: "Adjustable EU 37–40" },
+    { code: "M/L", label: "M/L (EU 40–43)", detail: "Adjustable EU 40–43" },
+    { code: "L/XL", label: "L/XL (EU 43–46)", detail: "Adjustable EU 43–46" },
   ],
   fins_kids: [
-    { code: "Kids 27-30", label: "Kids (EU 27–30)", detail: "Ukuran Anak • EU 27–30" },
-    { code: "Kids 31-33", label: "Kids (EU 31–33)", detail: "Ukuran Anak • EU 31–33" },
-    { code: "Kids 34-36", label: "Kids (EU 34–36)", detail: "Ukuran Anak • EU 34–36" },
+    { code: "27-30", label: "Kids EU 27–30", detail: "Anak • EU 27–30" },
+    { code: "31-33", label: "Kids EU 31–33", detail: "Anak • EU 31–33" },
+    { code: "34-36", label: "Kids EU 34–36", detail: "Anak • EU 34–36" },
   ],
   mask_traditional: [
     {
       code: "All Size / Adult",
       label: "All Size / Adult (Dewasa)",
-      detail: "Masker Tradisional • Remaja–Dewasa (Silikon Fleksibel)",
+      detail: "Remaja–Dewasa (Silikon Fleksibel)",
     },
     {
       code: "Small / Narrow Fit",
       label: "Small / Narrow Fit (Asian Fit)",
-      detail: "Masker Tradisional • Wajah Dewasa Kecil / Tirus",
+      detail: "Wajah Dewasa Kecil / Tirus",
     },
     {
       code: "Junior / Kids",
       label: "Junior / Kids (4–12 Thn)",
-      detail: "Masker Tradisional • Anak usia 4–12 tahun",
+      detail: "Anak usia 4–12 tahun",
     },
   ],
   mask_full_face: [
     {
       code: "XS (< 10 cm)",
-      label: "XS (< 10 cm - Anak)",
-      detail: "Full Face • Pangkal hidung ke dagu < 10 cm",
+      label: "XS (< 10 cm)",
+      detail: "Pangkal hidung ke dagu < 10 cm (Anak)",
     },
     {
       code: "S/M (10-12 cm)",
       label: "S/M (10–12 cm)",
-      detail: "Full Face • Pangkal hidung ke dagu 10–12 cm (Remaja/Wanita)",
+      detail: "Pangkal hidung ke dagu 10–12 cm",
     },
     {
       code: "L/XL (> 12 cm)",
       label: "L/XL (> 12 cm)",
-      detail: "Full Face • Pangkal hidung ke dagu > 12 cm (Dewasa/Wajah Lebar)",
+      detail: "Pangkal hidung ke dagu > 12 cm",
     },
   ],
   wetsuit: [

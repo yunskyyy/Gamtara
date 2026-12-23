@@ -11,7 +11,17 @@ import { AuthPromptModal } from "@/components/ui/auth-prompt-modal";
 import { AuthModal } from "@/components/features/auth/auth-modal";
 import { TOOL_CATEGORIES, USER_ROLE } from "@/lib/constants/domain";
 import type { ComboPackageRecord } from "@/services/tourism-service";
-import { Search, CheckCircle2, Check, MapPin, Eye, Store, Layers, Ruler } from "lucide-react";
+import {
+  Search,
+  CheckCircle2,
+  Check,
+  MapPin,
+  Eye,
+  Store,
+  Layers,
+  Ruler,
+  CalendarClock,
+} from "lucide-react";
 
 export default function ToolsCatalogPage() {
   const { user } = useAuth();
@@ -87,14 +97,14 @@ export default function ToolsCatalogPage() {
   };
 
   return (
-    <main className="min-h-screen bg-[#f4f2eb] pt-32 pb-32 px-4 sm:px-10 text-stone-900">
+    <main className="min-h-screen bg-[#f4f2eb] pt-24 sm:pt-32 pb-32 px-4 sm:px-8 lg:px-10 text-stone-900 overflow-x-hidden">
       <Navbar />
       <FloatingCartBar />
 
       <div className="max-w-6xl mx-auto">
         <div className="border-b border-stone-300 pb-6 mb-8">
           <span className="font-mono text-xs text-[#1d3a28] font-bold uppercase">{"// KATALOG UTAMA"}</span>
-          <h1 className="text-4xl font-extrabold tracking-tight mt-1">Sewa Alat Wisata Ternate</h1>
+          <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight mt-1">Sewa Alat Wisata Ternate</h1>
         </div>
 
         {combos.length > 0 && (
@@ -108,17 +118,17 @@ export default function ToolsCatalogPage() {
                   combo.items.length > 0 &&
                   combo.items.every((it) => selectedTools.some((st) => st.id === it.id));
                 return (
-                  <div key={combo.id} className="bg-white border-2 border-[#1d3a28] p-5 flex flex-col justify-between gap-4">
+                  <div key={combo.id} className="bg-white border-2 border-[#1d3a28] p-4 sm:p-5 flex flex-col justify-between gap-4">
                     <div>
-                      <div className="flex justify-between items-start gap-2">
+                      <div className="flex flex-col sm:flex-row justify-between items-start gap-2">
                         <div>
                           <span className="px-2 py-0.5 bg-[#c5922e] text-stone-950 font-mono text-[10px] font-extrabold uppercase">
                             HEMAT {combo.discountPercent}%
                           </span>
-                          <h3 className="font-extrabold text-lg text-stone-900 mt-1">{combo.name}</h3>
+                          <h3 className="font-extrabold text-base sm:text-lg text-stone-900 mt-1">{combo.name}</h3>
                           <p className="text-xs text-[#c5922e] font-bold">{combo.storeName} ({combo.storeLocation})</p>
                         </div>
-                        <div className="text-right font-mono">
+                        <div className="sm:text-right font-mono">
                           <span className="text-[11px] line-through text-stone-400 block">
                             Rp {combo.normalTotal.toLocaleString("id-ID")}
                           </span>
@@ -162,13 +172,13 @@ export default function ToolsCatalogPage() {
         )}
 
         <div className="space-y-4 mb-8">
-          <div className="flex flex-col sm:flex-row gap-4 justify-between">
-            <div className="flex gap-2 overflow-x-auto pb-2 text-xs font-semibold">
+          <div className="flex flex-col sm:flex-row gap-4 justify-between items-stretch sm:items-center">
+            <div className="flex flex-wrap gap-2 text-xs font-semibold">
               {TOOL_CATEGORIES.map((cat) => (
                 <button
                   key={cat}
                   onClick={() => setSelectedCategory(cat)}
-                  className={`px-4 py-2 rounded-none uppercase tracking-wider transition-colors cursor-pointer border shrink-0 ${
+                  className={`px-3.5 py-2 rounded-none uppercase tracking-wider transition-colors cursor-pointer border ${
                     selectedCategory === cat
                       ? "bg-[#1d3a28] text-white border-[#1d3a28]"
                       : "bg-white text-stone-700 border-stone-300"
@@ -189,7 +199,7 @@ export default function ToolsCatalogPage() {
               />
             </div>
           </div>
-          <div className="flex items-center gap-2 overflow-x-auto text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="font-mono font-bold text-stone-600 shrink-0 flex items-center gap-1">
               <Store className="w-3.5 h-3.5 text-[#1d3a28]" /> Toko Pemilik:
             </span>
@@ -197,7 +207,7 @@ export default function ToolsCatalogPage() {
               <button
                 key={owner}
                 onClick={() => setSelectedOwner(owner)}
-                className={`px-3 py-1 rounded-none text-[11px] font-medium transition-colors cursor-pointer border shrink-0 ${
+                className={`px-3 py-1 rounded-none text-[11px] font-medium transition-colors cursor-pointer border ${
                   selectedOwner === owner
                     ? "bg-stone-800 text-white border-stone-800"
                     : "bg-white text-stone-600 border-stone-200"
@@ -214,12 +224,15 @@ export default function ToolsCatalogPage() {
         ) : filtered.length === 0 ? (
           <p className="text-center py-10 font-mono text-stone-500">Belum ada alat tersedia pada filter ini.</p>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
             {filtered.map((tool) => {
               const isSelected = selectedTools.some((t) => t.id === tool.id);
               const sizeText = tool.sizeType
                 ? `${tool.sizeType}${tool.sizeDetail ? ` • ${tool.sizeDetail}` : ""}`
                 : tool.sizeDetail || "";
+              const scheduleList = tool.activeSchedule || [];
+              const reqCount = scheduleList.length;
+
               return (
                 <div
                   key={tool.id}
@@ -281,10 +294,42 @@ export default function ToolsCatalogPage() {
                         <Ruler className="w-3 h-3 text-[#1d3a28]" /> {sizeText}
                       </p>
                     )}
-                    <p className="text-[#1d3a28] font-bold text-sm mb-4">
+                    <p className="text-[#1d3a28] font-bold text-sm mb-3">
                       Rp {tool.price.toLocaleString("id-ID")}{" "}
                       <span className="text-stone-500 font-normal">/ hari</span>
                     </p>
+
+                    {/* Transparansi Jadwal & Jumlah Pengajuan (Tanpa Nama Peminjam) */}
+                    <div className="mb-4 text-left bg-[#f9f8f3] border border-stone-200 p-2.5 text-[11px] font-mono space-y-1">
+                      <p className="font-bold text-stone-700 flex items-center gap-1">
+                        <CalendarClock className="w-3.5 h-3.5 text-[#1d3a28]" />
+                        {reqCount === 0
+                          ? "Jadwal Kosong (Belum ada pengajuan)"
+                          : `${reqCount} Pengajuan / Jadwal Aktif:`}
+                      </p>
+                      {scheduleList.length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {scheduleList.map((s, idx) => {
+                            const isPending = s.status === "PENDING_APPROVAL";
+                            return (
+                              <span
+                                key={`${s.startDate}-${s.endDate}-${idx}`}
+                                className={`px-1.5 py-0.5 border text-[10px] ${
+                                  isPending
+                                    ? "bg-amber-50 border-amber-300 text-amber-800"
+                                    : "bg-rose-50 border-rose-300 text-rose-800"
+                                }`}
+                              >
+                                {s.startDate === s.endDate
+                                  ? s.startDate
+                                  : `${s.startDate}–${s.endDate}`}{" "}
+                                ({isPending ? "Antre" : "Terpesan"})
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   <div>
@@ -292,7 +337,7 @@ export default function ToolsCatalogPage() {
                       <span>{tool.rentCount}x Disewa</span>
                       <span className={`font-bold flex items-center gap-1 ${tool.stock > 0 ? "text-[#1d3a28]" : "text-rose-600"}`}>
                         <CheckCircle2 className="w-3.5 h-3.5" />{" "}
-                        {tool.stock > 0 ? `Tersedia (${tool.stock} Unit)` : "Stok Habis"}
+                        {tool.stock > 0 ? `Tersedia (${tool.stock} Unit)` : "Tidak Aktif"}
                       </span>
                     </div>
                     <button
@@ -306,7 +351,7 @@ export default function ToolsCatalogPage() {
                           : "bg-stone-900 text-white hover:bg-[#1d3a28] cursor-pointer"
                       }`}
                     >
-                      {tool.stock <= 0 ? "STOK HABIS" : isSelected ? <><Check className="w-4 h-4" /> TERPILIH</> : "PILIH ALAT"}
+                      {tool.stock <= 0 ? "TIDAK TERSEDIA" : isSelected ? <><Check className="w-4 h-4" /> TERPILIH</> : "PILIH ALAT"}
                     </button>
                   </div>
                 </div>

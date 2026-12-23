@@ -27,7 +27,13 @@ export function FloatingCartBar() {
 
   return (
     <AnimatePresence>
-      <motion.div initial={{ y: 50, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 50, opacity: 0 }} className="fixed bottom-6 right-6 z-50 pointer-events-none w-80 sm:w-96 font-mono text-xs">
+      <motion.div
+        key="floating-cart-bar"
+        initial={{ y: 50, opacity: 0 }}
+        animate={{ y: 0, opacity: 1 }}
+        exit={{ y: 50, opacity: 0 }}
+        className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-50 pointer-events-none w-[calc(100vw-2rem)] sm:w-96 font-mono text-xs"
+      >
         <div className="pointer-events-auto bg-[#f9f8f3] border border-stone-300 text-stone-900 rounded-none p-4 shadow-2xl">
           <div className="flex items-center justify-between border-b border-stone-300 pb-3 mb-3">
             <div className="flex items-center gap-2">

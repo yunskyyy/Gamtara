@@ -6,13 +6,18 @@ import { useRouter } from "next/navigation";
 import {
   LayoutDashboard,
   Compass,
-  Settings,
+  DollarSign,
+  CalendarOff,
+  User,
   MessageSquare,
   Check,
   X,
   ShieldAlert,
   Clock,
   CheckCircle2,
+  Plus,
+  Pencil,
+  Trash2,
 } from "lucide-react";
 import { useBooking } from "@/lib/context/booking-context";
 import { useAuth } from "@/lib/context/auth-context";
@@ -25,7 +30,10 @@ import {
   GUIDE_REQUEST_STATUS_LABEL,
   USER_ROLE,
   normalizeGuideRequestStatus,
+  splitPlatformRevenue,
 } from "@/lib/constants/domain";
+import { getDaysOverdue, toLocalIsoDate } from "@/lib/utils/schedule-utils";
+import type { SpotRateEntry } from "@/services/tourism-service";
 
 const AVAILABLE_SPOTS = [
   "Pantai Sulamadaha",
@@ -40,14 +48,26 @@ const AVAILABLE_SPOTS = [
 export default function PemanduDashboardPage() {
   const router = useRouter();
   const { user, isLoaded } = useAuth();
-  const { guideRequests, updateGuideStatus, refreshBookings } = useBooking();
+  const { guideRequests, runGuideAction, refreshBookings } = useBooking();
   const [activeNav, setActiveNav] = React.useState("overview");
 
-  const [rate, setRate] = React.useState("0");
+  // 1. Profil Pemandu (dibuat sekali, diedit terpisah dari CRUD tarif)
   const [languages, setLanguages] = React.useState("Bahasa Indonesia");
+  const [experienceYears, setExperienceYears] = React.useState("2");
+  const [certification, setCertification] = React.useState("");
   const [description, setDescription] = React.useState("");
-  const [selectedSpots, setSelectedSpots] = React.useState<string[]>(["Pantai Sulamadaha"]);
-  const [availability, setAvailability] = React.useState<"available" | "busy">("available");
+  const [masteredSpots, setMasteredSpots] = React.useState<string[]>(["Pantai Sulamadaha"]);
+
+  // 2. CRUD Tarif per Spot Wisata (1 Spot = 1 Harga, hanya dari Spot yang dikuasai di Profil!)
+  const [spotRates, setSpotRates] = React.useState<SpotRateEntry[]>([]);
+  const [formSpot, setFormSpot] = React.useState("");
+  const [formSpotPrice, setFormSpotPrice] = React.useState("150000");
+  const [editingSpotName, setEditingSpotName] = React.useState<string | null>(null);
+
+  // 3. Ketersediaan per Tanggal (Blokir tanggal tertentu)
+  const [blockedDates, setBlockedDates] = React.useState<string[]>([]);
+  const [newBlockedDate, setNewBlockedDate] = React.useState(toLocalIsoDate());
+
   const [completedTours, setCompletedTours] = React.useState(0);
   const [isSaving, setIsSaving] = React.useState(false);
 
@@ -71,15 +91,18 @@ export default function PemanduDashboardPage() {
         .eq("profile_id", user.id)
         .single();
       if (data) {
-        setRate(String(data.rate_per_day ?? 0));
         setLanguages(data.languages || "Bahasa Indonesia");
+        setExperienceYears(String(data.experience_years ?? 0));
+        setCertification(data.certification || "");
         setDescription(data.description || "");
-        setSelectedSpots(
+        const spots =
           Array.isArray(data.specialty_spots) && data.specialty_spots.length > 0
             ? data.specialty_spots
-            : ["Pantai Sulamadaha"]
-        );
-        setAvailability(data.availability_status === "busy" ? "busy" : "available");
+            : ["Pantai Sulamadaha"];
+        setMasteredSpots(spots);
+        setFormSpot(spots[0] || "");
+        setSpotRates(Array.isArray(data.spot_rates) ? (data.spot_rates as SpotRateEntry[]) : []);
+        setBlockedDates(Array.isArray(data.blocked_dates) ? data.blocked_dates : []);
         setCompletedTours(Number(data.completed_tours || 0));
       }
       void refreshBookings();
@@ -136,71 +159,114 @@ export default function PemanduDashboardPage() {
   const pendingCount = guideRequests.filter(
     (r) => normalizeGuideRequestStatus(r.status) === GUIDE_REQUEST_STATUS.PENDING
   ).length;
-  const activeTours = guideRequests.filter(
-    (r) => normalizeGuideRequestStatus(r.status) === GUIDE_REQUEST_STATUS.PAID
-  );
-  const completedFromReqs = guideRequests.filter(
-    (r) => normalizeGuideRequestStatus(r.status) === GUIDE_REQUEST_STATUS.COMPLETED
-  );
-  const totalRevenue = [...activeTours, ...completedFromReqs].reduce(
-    (sum, r) => sum + Number(r.price || 0),
-    0
-  );
+  const paidOrCompleted = guideRequests.filter((r) => {
+    const n = normalizeGuideRequestStatus(r.status);
+    return n === GUIDE_REQUEST_STATUS.PAID || n === GUIDE_REQUEST_STATUS.COMPLETED;
+  });
+  const totalGross = paidOrCompleted.reduce((s, r) => s + Number(r.price || 0), 0);
+  const totalFee = paidOrCompleted.reduce((s, r) => s + Number(r.platformFee || 0), 0);
+  const totalNet = paidOrCompleted.reduce((s, r) => s + Number(r.netAmount || 0), 0);
 
-  const handleSaveProfile = async (e: React.FormEvent) => {
+  const handleSaveProfileOnly = async (e: React.FormEvent) => {
     e.preventDefault();
-    const numericRate = Number(rate);
-    if (Number.isNaN(numericRate) || numericRate < 50000) {
-      showToast("Atur tarif harian minimal Rp 50.000 agar muncul di katalog wisatawan.", "error");
-      return;
-    }
     const supabase = getSupabaseBrowserClient();
-    if (!supabase || !user?.id) {
-      showToast("Koneksi Supabase belum diatur.", "error");
-      return;
-    }
+    if (!supabase || !user?.id) return;
     setIsSaving(true);
+
+    // Pastikan spotRates hanya mempertahankan spot yang masih dikuasai di profil
+    const cleanedRates = spotRates.filter((sr) => masteredSpots.includes(sr.spot));
+    const minRate =
+      cleanedRates.length > 0 ? Math.min(...cleanedRates.map((r) => Number(r.price))) : 0;
 
     const { error } = await supabase.from("guide_profiles").upsert(
       [
         {
           profile_id: user.id,
-          rate_per_day: numericRate,
           languages,
+          experience_years: Number(experienceYears) || 0,
+          certification,
           description,
-          specialty_spots: selectedSpots.length > 0 ? selectedSpots : ["Pantai Sulamadaha"],
-          availability_status: availability,
+          specialty_spots: masteredSpots.length > 0 ? masteredSpots : ["Pantai Sulamadaha"],
+          spot_rates: cleanedRates,
+          rate_per_day: minRate,
         },
       ],
       { onConflict: "profile_id" }
     );
 
-    if (error) {
-      showToast("Gagal memperbarui profil: " + error.message, "error");
-    } else {
-      showToast("Profil & Tarif Pemandu berhasil disimpan!", "success");
-    }
     setIsSaving(false);
+    if (error) {
+      showToast("Gagal menyimpan profil: " + error.message, "error");
+    } else {
+      setSpotRates(cleanedRates);
+      if (!masteredSpots.includes(formSpot)) setFormSpot(masteredSpots[0] || "");
+      showToast("Profil Pemandu berhasil disimpan!", "success");
+    }
   };
 
-  const handleFinishTour = async (requestId: string) => {
-    await updateGuideStatus(requestId, GUIDE_REQUEST_STATUS.COMPLETED);
+  const persistSpotRates = async (nextRates: SpotRateEntry[]) => {
     const supabase = getSupabaseBrowserClient();
-    if (supabase && user?.id) {
-      const nextCompleted = completedTours + 1;
-      setCompletedTours(nextCompleted);
-      await supabase
-        .from("guide_profiles")
-        .update({ completed_tours: nextCompleted })
-        .eq("profile_id", user.id);
+    if (!supabase || !user?.id) return;
+    const minRate =
+      nextRates.length > 0 ? Math.min(...nextRates.map((r) => Number(r.price))) : 0;
+    const { error } = await supabase
+      .from("guide_profiles")
+      .update({
+        spot_rates: nextRates,
+        rate_per_day: minRate,
+      })
+      .eq("profile_id", user.id);
+
+    if (error) {
+      showToast("Gagal menyimpan tarif spot: " + error.message, "error");
+      return;
     }
-    showToast("Tur ditandai selesai!", "success");
+    setSpotRates(nextRates);
+    showToast("Tarif spot wisata diperbarui!", "success");
+  };
+
+  const handleSaveSpotRate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetSpot = editingSpotName || formSpot || masteredSpots[0];
+    const priceNum = Number(formSpotPrice);
+    if (!targetSpot || Number.isNaN(priceNum) || priceNum < 50000) {
+      showToast("Pilih spot dan isi tarif minimal Rp 50.000.", "error");
+      return;
+    }
+    const filtered = spotRates.filter((sr) => sr.spot !== targetSpot);
+    const next = [...filtered, { spot: targetSpot, price: priceNum }];
+    await persistSpotRates(next);
+    setEditingSpotName(null);
+    setFormSpotPrice("150000");
+  };
+
+  const handleDeleteSpotRate = async (spot: string) => {
+    if (!confirm(`Hapus tarif untuk spot ${spot}?`)) return;
+    await persistSpotRates(spotRates.filter((sr) => sr.spot !== spot));
+  };
+
+  const persistBlockedDates = async (nextDates: string[]) => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase || !user?.id) return;
+    const sorted = Array.from(new Set(nextDates)).sort();
+    const { error } = await supabase
+      .from("guide_profiles")
+      .update({ blocked_dates: sorted })
+      .eq("profile_id", user.id);
+    if (error) {
+      showToast("Gagal memperbarui jadwal: " + error.message, "error");
+      return;
+    }
+    setBlockedDates(sorted);
+    showToast("Ketersediaan tanggal diperbarui!", "success");
   };
 
   const navItems: PortalNavItem[] = [
-    { id: "overview", label: "Statistik Pemandu", icon: <LayoutDashboard className="w-4 h-4" /> },
+    { id: "overview", label: "Statistik & Keuangan", icon: <LayoutDashboard className="w-4 h-4" /> },
     { id: "permintaan", label: "Permintaan Wisata", icon: <Compass className="w-4 h-4" />, badge: pendingCount },
-    { id: "profil", label: "Tarif & Spesialisasi", icon: <Settings className="w-4 h-4" /> },
+    { id: "tarif", label: "CRUD Tarif Per Spot", icon: <DollarSign className="w-4 h-4" />, badge: spotRates.length },
+    { id: "jadwal", label: "Ketersediaan Tanggal", icon: <CalendarOff className="w-4 h-4" />, badge: blockedDates.length },
+    { id: "profil", label: "Profil & Keahlian", icon: <User className="w-4 h-4" /> },
   ];
 
   return (
@@ -211,49 +277,84 @@ export default function PemanduDashboardPage() {
       activeNav={activeNav}
       onSelectNav={setActiveNav}
     >
-      {Number(rate) <= 0 && (
+      {spotRates.length === 0 && (
         <div className="mb-6 p-4 bg-amber-100 border border-amber-400 text-amber-900 text-xs flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
           <div>
-            <strong>Profil Tarif Belum Diatur:</strong> Anda belum mengatur tarif jasa harian. Atur tarif di tab <strong>Tarif & Spesialisasi</strong> agar profil Anda tampil di katalog wisatawan.
+            <strong>Tarif Spot Belum Diatur:</strong> Tambahkan tarif per spot wisata di tab <strong>CRUD Tarif Per Spot</strong> agar profil Anda tampil di katalog wisatawan.
           </div>
           <button
-            onClick={() => setActiveNav("profil")}
+            onClick={() => setActiveNav("tarif")}
             className="px-3.5 py-2 bg-[#1d3a28] text-white font-mono text-[10px] font-bold uppercase shrink-0 cursor-pointer"
           >
-            Atur Tarif Sekarang
+            Atur Tarif Spot
           </button>
         </div>
       )}
 
       {activeNav === "overview" && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="bg-white border border-stone-300 p-5">
-            <span className="font-mono text-[10px] text-stone-500 uppercase">Estimasi Pendapatan</span>
-            <p className="text-2xl font-black text-[#1d3a28] font-mono mt-1">
-              Rp {totalRevenue.toLocaleString("id-ID")}
-            </p>
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white border border-stone-300 p-5">
+              <span className="font-mono text-[10px] text-stone-500 uppercase">Pendapatan Kotor Tur</span>
+              <p className="text-xl sm:text-2xl font-black text-stone-900 font-mono mt-1">
+                Rp {totalGross.toLocaleString("id-ID")}
+              </p>
+            </div>
+            <div className="bg-white border border-stone-300 p-5">
+              <span className="font-mono text-[10px] text-stone-500 uppercase">Potongan Platform (10%)</span>
+              <p className="text-xl sm:text-2xl font-black text-rose-700 font-mono mt-1">
+                -Rp {totalFee.toLocaleString("id-ID")}
+              </p>
+            </div>
+            <div className="bg-white border-2 border-[#1d3a28] p-5">
+              <span className="font-mono text-[10px] text-[#1d3a28] font-bold uppercase">Pendapatan Bersih Pemandu</span>
+              <p className="text-xl sm:text-2xl font-black text-[#1d3a28] font-mono mt-1">
+                Rp {totalNet.toLocaleString("id-ID")}
+              </p>
+            </div>
+            <div className="bg-white border border-stone-300 p-5">
+              <span className="font-mono text-[10px] text-stone-500 uppercase">Tur Selesai / Antrean</span>
+              <p className="text-2xl font-black text-stone-900 mt-1">
+                {completedTours} Selesai • {pendingCount} Baru
+              </p>
+            </div>
           </div>
-          <div className="bg-white border border-stone-300 p-5">
-            <span className="font-mono text-[10px] text-stone-500 uppercase">Permintaan Baru</span>
-            <p className="text-3xl font-black text-[#c5922e] mt-1">{pendingCount}</p>
-          </div>
-          <div className="bg-white border border-stone-300 p-5">
-            <span className="font-mono text-[10px] text-stone-500 uppercase">Tur Aktif</span>
-            <p className="text-3xl font-black text-stone-900 mt-1">{activeTours.length}</p>
-          </div>
-          <div className="bg-white border border-stone-300 p-5">
-            <span className="font-mono text-[10px] text-stone-500 uppercase">Tur Selesai</span>
-            <p className="text-3xl font-black text-stone-900 mt-1">
-              {Math.max(completedTours, completedFromReqs.length)}
-            </p>
+
+          <div className="bg-white border border-stone-300 p-5 space-y-3 text-xs">
+            <h3 className="font-mono font-bold uppercase text-[#1d3a28] border-b border-stone-200 pb-2">
+              Rincian Pendapatan Per Spot Wisata
+            </h3>
+            {spotRates.length === 0 ? (
+              <p className="font-mono text-stone-500">Belum ada tarif spot terdaftar.</p>
+            ) : (
+              spotRates.map((sr) => {
+                const spotReqs = paidOrCompleted.filter((r) => r.selectedDestination === sr.spot);
+                const spotGross = spotReqs.reduce((s, r) => s + Number(r.price || 0), 0);
+                const split = splitPlatformRevenue(spotGross);
+                return (
+                  <div key={sr.spot} className="p-3 bg-[#f4f2eb] border border-stone-200 flex flex-col sm:flex-row justify-between sm:items-center gap-2">
+                    <div>
+                      <p className="font-bold text-stone-900">{sr.spot}</p>
+                      <p className="font-mono text-[11px] text-stone-600">
+                        Tarif: Rp {Number(sr.price).toLocaleString("id-ID")} • {spotReqs.length} tur terbayar
+                      </p>
+                    </div>
+                    <div className="font-mono text-[11px] flex flex-wrap gap-3">
+                      <span>Kotor: Rp {split.gross.toLocaleString("id-ID")}</span>
+                      <strong className="text-[#1d3a28]">Bersih: Rp {split.netAmount.toLocaleString("id-ID")}</strong>
+                    </div>
+                  </div>
+                );
+              })
+            )}
           </div>
         </div>
       )}
 
       {activeNav === "permintaan" && (
-        <div className="bg-white border border-stone-300 p-6 space-y-4">
+        <div className="bg-white border border-stone-300 p-5 sm:p-6 space-y-4">
           <h3 className="font-bold text-xs font-mono uppercase tracking-wider text-[#1d3a28] border-b border-stone-200 pb-3 flex items-center gap-2">
-            <Compass className="w-4 h-4 text-[#c5922e]" /> Daftar Permintaan Dampingan Klien (Real-Time)
+            <Compass className="w-4 h-4 text-[#c5922e]" /> Permintaan Dampingan Klien (Real-Time)
           </h3>
 
           {guideRequests.length === 0 ? (
@@ -261,25 +362,56 @@ export default function PemanduDashboardPage() {
           ) : (
             guideRequests.map((req) => {
               const normalized = normalizeGuideRequestStatus(req.status);
+              const overdueDays =
+                normalized === GUIDE_REQUEST_STATUS.PAID ? getDaysOverdue(req.tourDate) : 0;
+
               return (
-                <div key={req.id} className="p-4 bg-[#f4f2eb] border border-stone-300 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 text-xs">
-                  <div>
-                    <p className="font-bold text-sm text-stone-900">Klien: {req.clientName}</p>
-                    <p className="text-stone-600 font-mono">
-                      Destinasi: {req.selectedDestination} • Jadwal: {req.tourDate} • Tarif: Rp {req.price.toLocaleString("id-ID")}
-                    </p>
-                    <span className="inline-block mt-1 px-2.5 py-0.5 bg-stone-200 text-stone-800 font-mono text-[10px] font-bold uppercase">
-                      STATUS: {GUIDE_REQUEST_STATUS_LABEL[normalized]}
-                    </span>
+                <div key={req.id} className="p-4 bg-[#f4f2eb] border border-stone-300 space-y-3 text-xs">
+                  <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
+                    <div>
+                      <p className="font-bold text-sm text-stone-900">Klien: {req.clientName} ({req.id})</p>
+                      <p className="text-stone-600 font-mono">
+                        Destinasi: <strong>{req.selectedDestination}</strong> • Tanggal: <strong>{req.tourDate}</strong> • Tarif: Rp {req.price.toLocaleString("id-ID")}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {overdueDays > 0 && (
+                        <span className="px-2 py-0.5 bg-rose-600 text-white font-mono text-[10px] font-bold uppercase">
+                          LEWAT BATAS {overdueDays} HARI
+                        </span>
+                      )}
+                      <span className="px-2.5 py-0.5 bg-stone-200 text-stone-800 font-mono text-[10px] font-bold uppercase">
+                        {GUIDE_REQUEST_STATUS_LABEL[normalized]}
+                      </span>
+                    </div>
                   </div>
+
+                  {req.questionnaire && (
+                    <div className="bg-white p-2.5 border border-stone-200 text-[11px]">
+                      <strong>Kuesioner Klien:</strong> Peserta: {req.questionnaire.participants || "-"} • Titik Kumpul: {req.questionnaire.pickupPoint || "-"}
+                      {req.questionnaire.notes ? ` • Catatan: ${req.questionnaire.notes}` : ""}
+                    </div>
+                  )}
 
                   <div className="flex flex-wrap gap-2">
                     {normalized === GUIDE_REQUEST_STATUS.PENDING && (
                       <>
-                        <button onClick={() => updateGuideStatus(req.id, GUIDE_REQUEST_STATUS.APPROVED)} className="px-3.5 py-2 bg-[#1d3a28] text-white font-bold text-xs uppercase flex items-center gap-1 cursor-pointer">
+                        <button
+                          onClick={async () => {
+                            const res = await runGuideAction({ action: "approve", requestId: req.id });
+                            showToast(res.message || "Disetujui!", res.success ? "success" : "error");
+                          }}
+                          className="px-3.5 py-2 bg-[#1d3a28] text-white font-bold text-xs uppercase flex items-center gap-1 cursor-pointer"
+                        >
                           <Check className="w-3.5 h-3.5" /> Setujui
                         </button>
-                        <button onClick={() => updateGuideStatus(req.id, GUIDE_REQUEST_STATUS.REJECTED)} className="px-3.5 py-2 bg-rose-600 text-white font-bold text-xs uppercase flex items-center gap-1 cursor-pointer">
+                        <button
+                          onClick={async () => {
+                            const res = await runGuideAction({ action: "reject", requestId: req.id });
+                            showToast(res.message || "Ditolak", "info");
+                          }}
+                          className="px-3.5 py-2 bg-rose-600 text-white font-bold text-xs uppercase flex items-center gap-1 cursor-pointer"
+                        >
                           <X className="w-3.5 h-3.5" /> Tolak
                         </button>
                       </>
@@ -289,7 +421,14 @@ export default function PemanduDashboardPage() {
                         <Link href={`/chat/${req.id}`} className="px-4 py-2 bg-[#1d3a28] text-white font-bold text-xs uppercase flex items-center gap-1.5">
                           <MessageSquare className="w-3.5 h-3.5" /> Buka Room Chat
                         </Link>
-                        <button onClick={() => handleFinishTour(req.id)} className="px-3.5 py-2 bg-stone-900 text-white font-bold text-xs uppercase flex items-center gap-1 cursor-pointer">
+                        <button
+                          onClick={async () => {
+                            const res = await runGuideAction({ action: "complete", requestId: req.id });
+                            if (res.success) setCompletedTours((c) => c + 1);
+                            showToast(res.message || "Tur selesai!", res.success ? "success" : "error");
+                          }}
+                          className="px-3.5 py-2 bg-stone-900 text-white font-bold text-xs uppercase flex items-center gap-1 cursor-pointer"
+                        >
                           <CheckCircle2 className="w-3.5 h-3.5" /> Selesaikan Tur
                         </button>
                       </>
@@ -307,45 +446,185 @@ export default function PemanduDashboardPage() {
         </div>
       )}
 
-      {activeNav === "profil" && (
-        <div className="bg-white border border-stone-300 p-6 space-y-4 max-w-2xl">
-          <h3 className="font-bold text-xs font-mono uppercase tracking-wider text-[#1d3a28] border-b border-stone-200 pb-3 flex items-center gap-2">
-            <Settings className="w-4 h-4 text-[#c5922e]" /> Kelola Profil, Tarif, & Spot Spesialisasi
-          </h3>
-          <form onSubmit={handleSaveProfile} className="space-y-4 text-xs">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      {activeNav === "tarif" && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-5 bg-white border border-stone-300 p-5 space-y-4 h-fit text-xs">
+            <h3 className="font-mono font-bold uppercase text-[#1d3a28] border-b border-stone-200 pb-2">
+              {editingSpotName ? `Edit Tarif: ${editingSpotName}` : "Tambah / Atur Tarif per Spot (1 Spot = 1 Harga)"}
+            </h3>
+            <p className="text-[11px] text-stone-600">
+              Daftar spot di bawah ini otomatis diambil dari <strong>Spot Wisata yang Dikuasai</strong> pada tab <strong>Profil & Keahlian</strong>.
+            </p>
+            <form onSubmit={handleSaveSpotRate} className="space-y-3">
               <div>
-                <label className="block font-bold text-stone-700 mb-1">Tarif Harian (Rp)</label>
-                <input type="number" min={50000} required value={rate} onChange={(e) => setRate(e.target.value)} className="w-full p-2.5 border border-stone-300" />
-              </div>
-              <div>
-                <label className="block font-bold text-stone-700 mb-1">Status Ketersediaan</label>
-                <select value={availability} onChange={(e) => setAvailability(e.target.value as "available" | "busy")} className="w-full p-2.5 border border-stone-300">
-                  <option value="available">Tersedia</option>
-                  <option value="busy">Sibuk</option>
+                <label className="block font-bold mb-1">Pilih Spot Wisata yang Dikuasai</label>
+                <select
+                  disabled={!!editingSpotName}
+                  value={editingSpotName || formSpot || masteredSpots[0] || ""}
+                  onChange={(e) => setFormSpot(e.target.value)}
+                  className="w-full p-2.5 bg-[#f4f2eb] border border-stone-300 font-bold disabled:opacity-60"
+                >
+                  {masteredSpots.map((sp) => (
+                    <option key={sp} value={sp}>{sp}</option>
+                  ))}
                 </select>
               </div>
+              <div>
+                <label className="block font-bold mb-1">Tarif Pemandu untuk Spot Ini (Rp)</label>
+                <input
+                  type="number"
+                  min={50000}
+                  required
+                  value={formSpotPrice}
+                  onChange={(e) => setFormSpotPrice(e.target.value)}
+                  className="w-full p-2.5 bg-white border border-stone-300"
+                />
+              </div>
+              <div className="flex gap-2">
+                {editingSpotName && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingSpotName(null);
+                      setFormSpotPrice("150000");
+                    }}
+                    className="px-4 py-2.5 border border-stone-400 font-mono font-bold uppercase cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  className="flex-1 py-2.5 bg-[#1d3a28] text-white font-mono font-bold uppercase flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" /> {editingSpotName ? "Update Tarif" : "Simpan Tarif Spot"}
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div className="lg:col-span-7 bg-white border border-stone-300 p-5 space-y-3 text-xs">
+            <h3 className="font-mono font-bold uppercase text-[#1d3a28] border-b border-stone-200 pb-2">
+              Daftar Tarif Spot Aktif ({spotRates.length})
+            </h3>
+            {spotRates.length === 0 ? (
+              <p className="font-mono text-stone-500 py-4">Belum ada tarif spot. Tambahkan di formulir sebelah.</p>
+            ) : (
+              spotRates.map((sr) => (
+                <div key={sr.spot} className="p-3.5 bg-[#f4f2eb] border border-stone-300 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                  <div>
+                    <p className="font-bold text-sm text-stone-900">{sr.spot}</p>
+                    <p className="font-mono text-[#1d3a28] font-bold">
+                      Rp {Number(sr.price).toLocaleString("id-ID")} (Bersih 90%: Rp {splitPlatformRevenue(Number(sr.price)).netAmount.toLocaleString("id-ID")})
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => {
+                        setEditingSpotName(sr.spot);
+                        setFormSpotPrice(String(sr.price));
+                      }}
+                      className="px-3 py-1.5 bg-white border border-stone-400 font-mono text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer"
+                    >
+                      <Pencil className="w-3 h-3" /> Edit
+                    </button>
+                    <button
+                      onClick={() => void handleDeleteSpotRate(sr.spot)}
+                      className="px-3 py-1.5 bg-rose-600 text-white font-mono text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" /> Hapus
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {activeNav === "jadwal" && (
+        <div className="bg-white border border-stone-300 p-5 sm:p-6 space-y-4 max-w-2xl text-xs">
+          <h3 className="font-mono font-bold uppercase text-[#1d3a28] border-b border-stone-200 pb-2">
+            Ketersediaan Per Tanggal (Blokir Tanggal Libur / Sibuk)
+          </h3>
+          <p className="text-stone-600">
+            Tanggal yang diblokir tidak dapat diajukan oleh wisatawan pada katalog pemandu.
+          </p>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="date"
+              min={toLocalIsoDate()}
+              value={newBlockedDate}
+              onChange={(e) => setNewBlockedDate(e.target.value)}
+              className="flex-1 p-2.5 bg-[#f4f2eb] border border-stone-300 font-mono"
+            />
+            <button
+              type="button"
+              onClick={() => void persistBlockedDates([...blockedDates, newBlockedDate])}
+              className="px-4 py-2.5 bg-[#1d3a28] text-white font-mono font-bold uppercase cursor-pointer"
+            >
+              + Tandai Tidak Tersedia
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2 pt-2">
+            {blockedDates.length === 0 ? (
+              <p className="font-mono text-stone-500">Semua tanggal tersedia.</p>
+            ) : (
+              blockedDates.map((d) => (
+                <span key={d} className="px-3 py-1.5 bg-rose-50 border border-rose-300 text-rose-800 font-mono font-bold flex items-center gap-2">
+                  {d}
+                  <button
+                    type="button"
+                    onClick={() => void persistBlockedDates(blockedDates.filter((x) => x !== d))}
+                    className="hover:text-rose-950 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </span>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {activeNav === "profil" && (
+        <div className="bg-white border border-stone-300 p-5 sm:p-6 space-y-4 max-w-2xl text-xs">
+          <h3 className="font-bold font-mono uppercase tracking-wider text-[#1d3a28] border-b border-stone-200 pb-3">
+            Profil & Keahlian Pemandu (Terpisah dari Tarif & Jadwal)
+          </h3>
+          <form onSubmit={handleSaveProfileOnly} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-bold text-stone-700 mb-1">Bahasa yang Dikuasai</label>
+                <input type="text" required value={languages} onChange={(e) => setLanguages(e.target.value)} className="w-full p-2.5 border border-stone-300" />
+              </div>
+              <div>
+                <label className="block font-bold text-stone-700 mb-1">Pengalaman (Tahun)</label>
+                <input type="number" min={0} value={experienceYears} onChange={(e) => setExperienceYears(e.target.value)} className="w-full p-2.5 border border-stone-300" />
+              </div>
             </div>
             <div>
-              <label className="block font-bold text-stone-700 mb-1">Bahasa yang Dikuasai</label>
-              <input type="text" required value={languages} onChange={(e) => setLanguages(e.target.value)} placeholder="Contoh: Bahasa Indonesia, English" className="w-full p-2.5 border border-stone-300" />
+              <label className="block font-bold text-stone-700 mb-1">Sertifikasi / Lisensi (Opsional)</label>
+              <input type="text" value={certification} onChange={(e) => setCertification(e.target.value)} placeholder="Mis. HPI Maluku Utara / Sertifikat Selam" className="w-full p-2.5 border border-stone-300" />
             </div>
             <div>
-              <label className="block font-bold text-stone-700 mb-1">Bio / Pengalaman Pemandu</label>
-              <textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Ceritakan keahlian rute, sertifikasi, atau pengalaman Anda..." className="w-full p-2.5 border border-stone-300" rows={3} />
+              <label className="block font-bold text-stone-700 mb-1">Pengalaman & Bio Pemandu</label>
+              <textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Ceritakan pengalaman rute dan keahlian Anda..." className="w-full p-2.5 border border-stone-300" rows={3} />
             </div>
             <div>
-              <label className="block font-bold text-stone-700 mb-2">Spot Wisata yang Dikuasai</label>
-              <div className="grid grid-cols-2 gap-2 bg-[#f4f2eb] p-3 border border-stone-300">
+              <label className="block font-bold text-stone-700 mb-2">
+                Spot Wisata yang Dikuasai (Spot ini yang akan muncul di tab CRUD Tarif)
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 bg-[#f4f2eb] p-3 border border-stone-300">
                 {AVAILABLE_SPOTS.map((spot) => {
-                  const checked = selectedSpots.includes(spot);
+                  const checked = masteredSpots.includes(spot);
                   return (
                     <label key={spot} className="flex items-center gap-2 cursor-pointer">
                       <input
                         type="checkbox"
                         checked={checked}
                         onChange={() =>
-                          setSelectedSpots((prev) =>
+                          setMasteredSpots((prev) =>
                             checked ? prev.filter((s) => s !== spot) : [...prev, spot]
                           )
                         }
@@ -357,7 +636,7 @@ export default function PemanduDashboardPage() {
                 })}
               </div>
             </div>
-            <button type="submit" disabled={isSaving} className="w-full py-3 bg-[#1d3a28] hover:bg-[#152a1b] text-white font-bold uppercase tracking-wider mt-4 disabled:opacity-50 cursor-pointer">
+            <button type="submit" disabled={isSaving} className="w-full py-3 bg-[#1d3a28] hover:bg-[#152a1b] text-white font-bold uppercase tracking-wider mt-2 disabled:opacity-50 cursor-pointer">
               {isSaving ? "Menyimpan..." : "Simpan Profil Pemandu"}
             </button>
           </form>

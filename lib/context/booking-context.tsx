@@ -6,6 +6,7 @@ import {
   DISPUTE_STATUS,
   GUIDE_REQUEST_STATUS,
   USER_ROLE,
+  splitPlatformRevenue,
   type BookingStatus,
   type DisputeStatus,
   type GuideRequestStatus,
@@ -13,6 +14,7 @@ import {
 } from "@/lib/constants/domain";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { useAuth } from "@/lib/context/auth-context";
+import { isRequestExpired } from "@/lib/utils/schedule-utils";
 
 export interface ToolOrderItem {
   id: string;
@@ -25,20 +27,38 @@ export interface ToolOrderItem {
   lng: number;
 }
 
+export interface BookingQuestionnaire {
+  destination?: string;
+  participants?: string;
+  experience?: string;
+  notes?: string;
+  agreedKtp?: boolean;
+}
+
 export interface StoreOrderGroup {
   bookingId: string;
   orderId: string;
   storeId: string;
+  ownerId?: string;
   ownerName: string;
   clientName: string;
   items: ToolOrderItem[];
   totalPrice: number;
+  platformFee: number;
+  netAmount: number;
+  discountAmount: number;
   startDate: string;
   endDate: string;
   status: BookingStatus | string;
   deliveryType?: string;
   shippingFee?: number;
   meetingPoint?: string;
+  agreedLocation?: string;
+  conflictNote?: string;
+  conflictDates?: string;
+  suggestedStartDate?: string | null;
+  suggestedEndDate?: string | null;
+  questionnaire?: BookingQuestionnaire;
   photoBefore?: string;
   photoAfter?: string;
 }
@@ -47,13 +67,22 @@ export interface GuideRequest {
   dbId: string;
   id: string;
   guideId: string;
+  guideProfileId?: string;
   guideName: string;
   clientName: string;
   selectedDestination: string;
   tourDate: string;
   price: number;
+  platformFee: number;
+  netAmount: number;
   avatar: string;
   status: GuideRequestStatus | string;
+  conflictNote?: string;
+  questionnaire?: {
+    participants?: string;
+    pickupPoint?: string;
+    notes?: string;
+  };
 }
 
 export interface DisputeItem {
@@ -65,16 +94,22 @@ export interface DisputeItem {
   clientName: string;
   photoBefore: string;
   photoAfter: string;
+  damageNotes: string;
+  adminNotes: string;
   claimAmount: number;
   dueDate: string;
+  resolvedAt?: string;
   status: DisputeStatus | string;
 }
 
 export interface PayoutItem {
   id: string;
+  partnerId: string;
   partnerName: string;
   role: string;
   amount: number;
+  referenceNote: string;
+  paidAt?: string;
   status: PayoutStatus | string;
 }
 
@@ -90,12 +125,34 @@ export interface BookingContextType {
     guide: { id: string; name: string; price: number; avatar: string },
     destination: string,
     clientName: string,
-    tourDate: string
-  ) => Promise<boolean>;
-  updateGuideStatus: (requestId: string, status: GuideRequestStatus) => Promise<void>;
-  payGuideRequest: (requestId: string) => Promise<void>;
-  cancelGuideRequest: (requestId: string) => Promise<void>;
-  resolveDispute: (disputeId: string, action: DisputeStatus) => Promise<void>;
+    tourDate: string,
+    questionnaire?: { participants?: string; pickupPoint?: string; notes?: string }
+  ) => Promise<{ success: boolean; message?: string }>;
+  runGuideAction: (payload: {
+    action: "approve" | "reject" | "reschedule" | "cancel" | "pay" | "complete";
+    requestId: string;
+    tourDate?: string;
+    note?: string;
+  }) => Promise<{ success: boolean; message?: string }>;
+  runBookingAction: (payload: {
+    action: "approve" | "reject" | "reschedule" | "cancel" | "pay";
+    bookingId: string;
+    agreedLocation?: string;
+    note?: string;
+    newStartDate?: string;
+    newEndDate?: string;
+  }) => Promise<{ success: boolean; message?: string }>;
+  runDisputeAction: (payload: {
+    action: "approve_claim" | "reject_claim" | "pay_fine" | "confirm_paid" | "suspend_default";
+    disputeId: string;
+    adjustedFine?: number;
+    adminNotes?: string;
+  }) => Promise<{ success: boolean; message?: string }>;
+  runPayoutAction: (payload: {
+    action: "mark_paid" | "hold";
+    payoutId: string;
+    referenceNote?: string;
+  }) => Promise<{ success: boolean; message?: string }>;
   refreshBookings: () => Promise<void>;
   clearBooking: () => void;
   totalPrice: number;
@@ -124,7 +181,7 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
         setSelectedTools(JSON.parse(savedCart));
       }
     } catch {
-      // Abaikan jika JSON lokal rusak
+      // Abaikan JSON rusak
     } finally {
       setCartLoaded(true);
     }
@@ -145,12 +202,11 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    // 1. Ambil bookings untuk customer / admin
     if (user.role === USER_ROLE.CUSTOMER || user.role === USER_ROLE.ADMIN) {
       let query = supabase
         .from("bookings")
         .select(
-          "*, stores(id, store_name, lat, lng), customer:profiles!customer_id(full_name), booking_items(id, start_date, end_date, photo_before, photo_after, products(id, name, daily_price, img_url))"
+          "*, stores(id, owner_id, store_name, lat, lng), customer:profiles!customer_id(full_name), booking_items(id, start_date, end_date, photo_before, photo_after, products(id, name, daily_price, img_url))"
         )
         .order("created_at", { ascending: false });
 
@@ -163,10 +219,21 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
         setStoreOrders(
           bookingRows.map((b: any) => {
             const firstItem = b.booking_items?.[0];
+            const startDate = firstItem?.start_date || "-";
+            const endDate = firstItem?.end_date || "-";
+            const rawStatus = b.status || BOOKING_STATUS.PENDING_APPROVAL;
+            const effectiveStatus = isRequestExpired(endDate, rawStatus)
+              ? BOOKING_STATUS.EXPIRED_FAILED
+              : rawStatus;
+
+            const gross = Number(b.total_amount || 0);
+            const split = splitPlatformRevenue(gross);
+
             return {
               bookingId: b.id,
               orderId: b.qr_code_token || b.id,
               storeId: b.store_id || "",
+              ownerId: b.stores?.owner_id || "",
               ownerName: b.stores?.store_name || "Toko Mitra",
               clientName: b.customer?.full_name || user.name,
               items: (b.booking_items || []).map((bi: any) => ({
@@ -179,13 +246,22 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
                 lat: b.stores?.lat || 0,
                 lng: b.stores?.lng || 0,
               })),
-              totalPrice: Number(b.total_amount || 0),
-              startDate: firstItem?.start_date || "-",
-              endDate: firstItem?.end_date || "-",
-              status: b.status || BOOKING_STATUS.PAID,
+              totalPrice: gross,
+              platformFee: Number(b.platform_fee || split.platformFee),
+              netAmount: Number(b.net_amount || split.netAmount),
+              discountAmount: Number(b.discount_amount || 0),
+              startDate,
+              endDate,
+              status: effectiveStatus,
               deliveryType: b.delivery_type,
               shippingFee: Number(b.shipping_fee || 0),
               meetingPoint: b.meeting_point,
+              agreedLocation: b.agreed_location || "",
+              conflictNote: b.conflict_note || "",
+              conflictDates: b.conflict_dates || "",
+              suggestedStartDate: b.suggested_start_date || null,
+              suggestedEndDate: b.suggested_end_date || null,
+              questionnaire: b.questionnaire || {},
               photoBefore: firstItem?.photo_before || undefined,
               photoAfter: firstItem?.photo_after || undefined,
             };
@@ -194,39 +270,53 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
-    // 2. Ambil permintaan pemandu (RLS memfilter sesuai user login)
     const { data: reqRows } = await supabase
       .from("guide_requests")
       .select(
-        "*, guide:guide_profiles!guide_id(id, profile_id, profile:profiles!profile_id(full_name, avatar_url)), customer:profiles!customer_id(full_name)"
+        "*, guide:guide_profiles!guide_id(id, profile_id, profile:profiles!profile_id(full_name, avatar_url, selfie_url)), customer:profiles!customer_id(full_name)"
       )
       .order("created_at", { ascending: false });
 
     if (reqRows) {
       setGuideRequests(
-        reqRows.map((r: any) => ({
-          dbId: r.id,
-          id: r.request_code,
-          guideId: r.guide_id,
-          guideName: r.guide?.profile?.full_name || "Pemandu Wisata",
-          clientName: r.customer?.full_name || "Wisatawan",
-          selectedDestination: r.selected_destination,
-          tourDate: r.tour_date,
-          price: Number(r.price || 0),
-          avatar:
-            r.guide?.profile?.avatar_url ||
-            "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=400&auto=format&fit=crop",
-          status: r.status || GUIDE_REQUEST_STATUS.PENDING,
-        }))
+        reqRows.map((r: any) => {
+          const gross = Number(r.price || 0);
+          const split = splitPlatformRevenue(gross);
+          const rawStatus = r.status || GUIDE_REQUEST_STATUS.PENDING;
+          const effectiveStatus = isRequestExpired(r.tour_date, rawStatus)
+            ? GUIDE_REQUEST_STATUS.EXPIRED_FAILED
+            : rawStatus;
+
+          return {
+            dbId: r.id,
+            id: r.request_code,
+            guideId: r.guide_id,
+            guideProfileId: r.guide?.profile_id || "",
+            guideName: r.guide?.profile?.full_name || "Pemandu Wisata",
+            clientName: r.customer?.full_name || "Wisatawan",
+            selectedDestination: r.selected_destination,
+            tourDate: r.tour_date,
+            price: gross,
+            platformFee: Number(r.platform_fee || split.platformFee),
+            netAmount: Number(r.net_amount || split.netAmount),
+            avatar:
+              r.guide?.profile?.avatar_url ||
+              r.guide?.profile?.selfie_url ||
+              "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=400&auto=format&fit=crop",
+            status: effectiveStatus,
+            conflictNote: r.conflict_note || "",
+            questionnaire: r.questionnaire || {},
+          };
+        })
       );
     }
 
-    // 3. Ambil disputes
     const { data: disputeRows } = await supabase
       .from("disputes")
       .select(
         "*, booking:bookings!booking_id(id, qr_code_token, customer:profiles!customer_id(full_name), store:stores!store_id(store_name), booking_items(photo_before, photo_after, products(name)))"
-      );
+      )
+      .order("due_date", { ascending: false });
 
     if (disputeRows) {
       setDisputes(
@@ -243,17 +333,19 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
                 .join(", ") || "Peralatan Sewa",
             ownerName: d.booking?.store?.store_name || "Toko Mitra",
             clientName: d.booking?.customer?.full_name || "Wisatawan",
-            photoBefore: items[0]?.photo_before || "",
-            photoAfter: items[0]?.photo_after || "",
+            photoBefore: d.photo_before || items[0]?.photo_before || "",
+            photoAfter: d.photo_after || items[0]?.photo_after || "",
+            damageNotes: d.damage_notes || "",
+            adminNotes: d.admin_notes || "",
             claimAmount: Number(d.total_fine || 0),
             dueDate: d.due_date,
+            resolvedAt: d.resolved_at || "",
             status: d.status || DISPUTE_STATUS.INVESTIGATING,
           };
         })
       );
     }
 
-    // 4. Ambil payouts (untuk admin / partner)
     const { data: payoutRows } = await supabase
       .from("payouts")
       .select("*, partner:profiles!partner_id(full_name)")
@@ -263,9 +355,12 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
       setPayouts(
         payoutRows.map((p: any) => ({
           id: p.id,
+          partnerId: p.partner_id,
           partnerName: p.partner?.full_name || "Mitra GAMTARA",
           role: p.role,
           amount: Number(p.amount || 0),
+          referenceNote: p.reference_note || "",
+          paidAt: p.paid_at || "",
           status: p.status,
         }))
       );
@@ -290,6 +385,9 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
       .on("postgres_changes", { event: "*", schema: "public", table: "disputes" }, () => {
         void refreshBookings();
       })
+      .on("postgres_changes", { event: "*", schema: "public", table: "payouts" }, () => {
+        void refreshBookings();
+      })
       .subscribe();
 
     return () => {
@@ -310,63 +408,94 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
 
   const clearBooking = () => setSelectedTools([]);
 
-  const createGuideRequest = async (
-    guide: { id: string; name: string; price: number; avatar: string },
-    destination: string,
-    _clientName: string,
-    tourDate: string
+  const createGuideRequest: BookingContextType["createGuideRequest"] = async (
+    guide,
+    destination,
+    _clientName,
+    tourDate,
+    questionnaire
   ) => {
-    if (!supabase || !user) return false;
-    const requestCode = `REQ-${Date.now().toString().slice(-6)}`;
-    const { error } = await supabase.from("guide_requests").insert([
-      {
-        request_code: requestCode,
-        guide_id: guide.id,
-        customer_id: user.id,
-        selected_destination: destination,
-        tour_date: tourDate,
-        price: guide.price,
-        status: GUIDE_REQUEST_STATUS.PENDING,
-      },
-    ]);
-    if (error) {
-      alert("Gagal mengirim permintaan pemandu: " + error.message);
-      return false;
+    try {
+      const res = await fetch("/api/guides/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "create",
+          guideId: guide.id,
+          destination,
+          tourDate,
+          questionnaire,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        return { success: false, message: data.message || "Gagal mengirim permintaan pemandu." };
+      }
+      await refreshBookings();
+      return { success: true };
+    } catch {
+      return { success: false, message: "Terjadi gangguan koneksi." };
     }
-    await refreshBookings();
-    return true;
   };
 
-  const updateGuideStatus = async (requestId: string, status: GuideRequestStatus) => {
-    if (!supabase) return;
-    await supabase
-      .from("guide_requests")
-      .update({ status })
-      .eq("request_code", requestId);
-    await refreshBookings();
-  };
-
-  const payGuideRequest = async (requestId: string) => {
-    await updateGuideStatus(requestId, GUIDE_REQUEST_STATUS.PAID);
-  };
-
-  const cancelGuideRequest = async (requestId: string) => {
-    if (!supabase) return;
-    await supabase.from("guide_requests").delete().eq("request_code", requestId);
-    await refreshBookings();
-  };
-
-  const resolveDispute = async (disputeId: string, action: DisputeStatus) => {
-    if (!supabase) return;
-    const dispute = disputes.find((d) => d.id === disputeId);
-    await supabase.from("disputes").update({ status: action }).eq("id", disputeId);
-    if (dispute?.bookingId) {
-      await supabase
-        .from("bookings")
-        .update({ status: BOOKING_STATUS.COMPLETED })
-        .eq("id", dispute.bookingId);
+  const runGuideAction: BookingContextType["runGuideAction"] = async (payload) => {
+    try {
+      const res = await fetch("/api/guides/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      await refreshBookings();
+      return { success: Boolean(res.ok && data.success), message: data.message };
+    } catch {
+      return { success: false, message: "Gangguan jaringan." };
     }
-    await refreshBookings();
+  };
+
+  const runBookingAction: BookingContextType["runBookingAction"] = async (payload) => {
+    try {
+      const res = await fetch("/api/bookings/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      await refreshBookings();
+      return { success: Boolean(res.ok && data.success), message: data.message };
+    } catch {
+      return { success: false, message: "Gangguan jaringan." };
+    }
+  };
+
+  const runDisputeAction: BookingContextType["runDisputeAction"] = async (payload) => {
+    try {
+      const res = await fetch("/api/disputes/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      await refreshBookings();
+      return { success: Boolean(res.ok && data.success), message: data.message };
+    } catch {
+      return { success: false, message: "Gangguan jaringan." };
+    }
+  };
+
+  const runPayoutAction: BookingContextType["runPayoutAction"] = async (payload) => {
+    try {
+      const res = await fetch("/api/payouts/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      await refreshBookings();
+      return { success: Boolean(res.ok && data.success), message: data.message };
+    } catch {
+      return { success: false, message: "Gangguan jaringan." };
+    }
   };
 
   const totalPrice = React.useMemo(
@@ -385,10 +514,10 @@ export function BookingProvider({ children }: { children: React.ReactNode }) {
         toggleTool,
         removeToolsByIds,
         createGuideRequest,
-        updateGuideStatus,
-        payGuideRequest,
-        cancelGuideRequest,
-        resolveDispute,
+        runGuideAction,
+        runBookingAction,
+        runDisputeAction,
+        runPayoutAction,
         refreshBookings,
         clearBooking,
         totalPrice,

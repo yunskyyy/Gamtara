@@ -31,7 +31,7 @@ export function DestinationSections({ onSelectDestination }: SectionsProps) {
                 <span className="font-mono text-[10px] text-stone-500 uppercase tracking-widest mb-4 block border-b border-stone-200 pb-2">
                   [ INDEX N°0{idx + 1} ] — {dest.tag}
                 </span>
-                <h2 className={`${playfair.className} text-4xl sm:text-6xl font-black italic text-stone-900 mb-6 leading-none tracking-tight`}>
+                <h2 className={`${playfair.className} text-3xl sm:text-5xl lg:text-6xl font-black italic text-stone-900 mb-6 leading-none tracking-tight`}>
                   {dest.title}
                 </h2>
                 <p className="text-stone-600 text-sm sm:text-base font-light mb-10 leading-relaxed">

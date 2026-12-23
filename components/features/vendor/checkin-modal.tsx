@@ -25,10 +25,18 @@ export function VendorCheckinModal({
   const [isKtpChecked, setIsKtpChecked] = React.useState(false);
   const [isTimeChecked, setIsTimeChecked] = React.useState(false);
   const [photoFile, setPhotoFile] = React.useState<File | null>(null);
+  const [photoPreview, setPhotoPreview] = React.useState("");
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = React.useRef<HTMLInputElement | null>(null);
 
   if (!isOpen || !order) return null;
+
+  const handleSelectPhoto = (file?: File) => {
+    if (!file) return;
+    setPhotoFile(file);
+    setPhotoPreview(URL.createObjectURL(file));
+  };
 
   const handleConfirm = async () => {
     const supabase = getSupabaseBrowserClient();
@@ -74,6 +82,7 @@ export function VendorCheckinModal({
       setIsKtpChecked(false);
       setIsTimeChecked(false);
       setPhotoFile(null);
+      setPhotoPreview("");
       onSuccess?.();
       onClose();
     } finally {
@@ -83,12 +92,12 @@ export function VendorCheckinModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/90 backdrop-blur-sm">
-      <div className="w-full max-w-2xl bg-[#f4f2eb] border border-stone-800 rounded-sm shadow-2xl font-sans text-stone-900">
+      <div className="w-full max-w-2xl bg-[#f4f2eb] border border-stone-800 rounded-sm shadow-2xl font-sans text-stone-900 max-h-[92vh] overflow-y-auto">
         <div className="bg-[#1d3a28] text-white p-4 border-b border-stone-800 flex justify-between items-center">
           <span className="font-mono text-xs font-bold uppercase tracking-widest">MODAL SERAH TERIMA BARANG (CHECK-IN)</span>
           <button onClick={onClose} className="font-mono text-xs font-bold hover:text-rose-400 cursor-pointer">[X]</button>
         </div>
-        <div className="p-6 space-y-6">
+        <div className="p-5 sm:p-6 space-y-6">
           <div className="font-mono text-xs border-b border-stone-300 pb-4">
             <p><strong>ID Pesanan:</strong> {order.orderId}</p>
             <p><strong>Penyewa:</strong> {order.clientName}</p>
@@ -112,24 +121,41 @@ export function VendorCheckinModal({
             </div>
             <div className="space-y-4">
               <div>
-                <label className="font-mono text-[10px] font-bold uppercase block mb-2">3. DOKUMENTASI KONDISI AWAL</label>
+                <label className="font-mono text-[10px] font-bold uppercase block mb-2">3. DOKUMENTASI KONDISI AWAL (BUKTI SENGKETA)</label>
                 <input
                   ref={fileInputRef}
                   type="file"
                   accept="image/*"
-                  onChange={(e) => setPhotoFile(e.target.files?.[0] || null)}
+                  onChange={(e) => handleSelectPhoto(e.target.files?.[0])}
                   className="hidden"
                 />
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="w-full h-24 border border-dashed border-stone-800 bg-white rounded-sm flex flex-col items-center justify-center text-stone-600 hover:bg-stone-100 transition-colors cursor-pointer px-2 text-center"
-                >
-                  <Upload className="w-5 h-5 mb-1" />
-                  <span className="font-mono text-[9px] uppercase">
-                    {photoFile ? photoFile.name : "Upload Foto Kondisi Awal (Opsional)"}
-                  </span>
-                </button>
+                <input
+                  ref={cameraInputRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  onChange={(e) => handleSelectPhoto(e.target.files?.[0])}
+                  className="hidden"
+                />
+                {photoPreview && (
+                  <img src={photoPreview} alt="Kondisi Awal" className="w-full h-24 object-cover border border-stone-400 mb-2" />
+                )}
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="flex-1 py-2.5 border border-stone-800 bg-white rounded-sm flex items-center justify-center gap-1.5 text-stone-700 hover:bg-stone-100 cursor-pointer font-mono text-[10px] font-bold uppercase"
+                  >
+                    <Upload className="w-3.5 h-3.5" /> File
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => cameraInputRef.current?.click()}
+                    className="flex-1 py-2.5 bg-[#1d3a28] text-white rounded-sm flex items-center justify-center gap-1.5 hover:bg-[#152a1b] cursor-pointer font-mono text-[10px] font-bold uppercase"
+                  >
+                    <Camera className="w-3.5 h-3.5" /> Kamera HP
+                  </button>
+                </div>
               </div>
               <div>
                 <label className="font-mono text-[10px] font-bold uppercase block mb-2">4. CHECKLIST KETENTUAN</label>

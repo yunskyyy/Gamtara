@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, ShieldCheck, Compass, Camera, Upload, CheckCircle2 } from "lucide-react";
+import { X, ShieldCheck, Compass, Camera, Upload, CheckCircle2, Eye, EyeOff } from "lucide-react";
 import { Logo } from "@/components/ui/logo";
 import { useAuth } from "@/lib/context/auth-context";
 import { USER_ROLE, type UserRole } from "@/lib/constants/domain";
@@ -29,6 +29,8 @@ export function AuthModal({ isOpen, onClose }: AuthModalProps) {
   const [storeName, setStoreName] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [confirmPassword, setConfirmPassword] = React.useState("");
+  const [showPassword, setShowPassword] = React.useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = React.useState(false);
 
   // KYC Uploads for Vendor & Guide
   const [selfieFile, setSelfieFile] = React.useState<File | null>(null);
@@ -113,8 +115,12 @@ export function AuthModal({ isOpen, onClose }: AuthModalProps) {
   };
 
   return (
-    <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/80 backdrop-blur-sm">
+    <>
+      <AnimatePresence>
+        <div
+          key="auth-modal-backdrop"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/80 backdrop-blur-sm"
+        >
         <motion.div
           initial={{ opacity: 0, scale: 0.95 }}
           animate={{ opacity: 1, scale: 1 }}
@@ -268,8 +274,48 @@ export function AuthModal({ isOpen, onClose }: AuthModalProps) {
             )}
 
             <div><label className="block font-bold text-stone-700 mb-1">Email</label><input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className="w-full px-3.5 py-2 rounded-sm bg-white border border-stone-300" /></div>
-            <div><label className="block font-bold text-stone-700 mb-1">Kata Sandi</label><input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} className="w-full px-3.5 py-2 rounded-sm bg-white border border-stone-300" /></div>
-            {!isLogin && <div><label className="block font-bold text-stone-700 mb-1">Konfirmasi Kata Sandi</label><input type="password" required value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} className="w-full px-3.5 py-2 rounded-sm bg-white border border-stone-300" /></div>}
+            <div>
+              <label className="block font-bold text-stone-700 mb-1">Kata Sandi</label>
+              <div className="relative">
+                <input
+                  type={showPassword ? "text" : "password"}
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full pl-3.5 pr-10 py-2 rounded-sm bg-white border border-stone-300"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? "Sembunyikan kata sandi" : "Lihat kata sandi"}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-500 hover:text-stone-900 cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+            {!isLogin && (
+              <div>
+                <label className="block font-bold text-stone-700 mb-1">Konfirmasi Kata Sandi</label>
+                <div className="relative">
+                  <input
+                    type={showConfirmPassword ? "text" : "password"}
+                    required
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    className="w-full pl-3.5 pr-10 py-2 rounded-sm bg-white border border-stone-300"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmPassword((v) => !v)}
+                    aria-label={showConfirmPassword ? "Sembunyikan konfirmasi sandi" : "Lihat konfirmasi sandi"}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-500 hover:text-stone-900 cursor-pointer"
+                  >
+                    {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+            )}
 
             <button type="submit" disabled={isLoading} className="w-full py-3 rounded-sm bg-[#1d3a28] hover:bg-[#152a1b] text-white font-bold uppercase tracking-wider transition-colors cursor-pointer shadow-md mt-2 disabled:opacity-50">
               {isLoading ? "Memproses..." : isLogin ? "Masuk" : "Daftar Akun"}
@@ -283,7 +329,8 @@ export function AuthModal({ isOpen, onClose }: AuthModalProps) {
             </button>
           </div>
         </motion.div>
-      </div>
+        </div>
+      </AnimatePresence>
 
       <ImageCropModal
         file={rawCropFile}
@@ -306,6 +353,6 @@ export function AuthModal({ isOpen, onClose }: AuthModalProps) {
           setCropTarget(null);
         }}
       />
-    </AnimatePresence>
+    </>
   );
 }

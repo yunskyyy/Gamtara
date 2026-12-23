@@ -6,39 +6,64 @@ import { Navbar } from "@/components/features/landing/navbar";
 import { useBooking } from "@/lib/context/booking-context";
 import { useAuth } from "@/lib/context/auth-context";
 import { useTourism } from "@/lib/context/tourism-context";
-import { QrCode, CheckCircle2, Calendar, MapPin, Truck, Store, AlertTriangle, X } from "lucide-react";
-import { lockToolStock } from "@/services/tourism-service";
-import { calculateDistanceKm, TERNATE_CENTER_LAT, TERNATE_CENTER_LNG } from "@/lib/utils/geo-utils";
+import {
+  Calendar,
+  MapPin,
+  Truck,
+  Store,
+  AlertTriangle,
+  Send,
+  Navigation,
+  ClipboardCheck,
+  ExternalLink,
+} from "lucide-react";
+import {
+  calculateDistanceKm,
+  TERNATE_CENTER_LAT,
+  TERNATE_CENTER_LNG,
+} from "@/lib/utils/geo-utils";
+import { SHARED_MEETING_POINTS } from "@/lib/constants/domain";
+import { toLocalIsoDate } from "@/lib/utils/schedule-utils";
 
 export default function CheckoutPage() {
   const router = useRouter();
   const { user } = useAuth();
   const { selectedTools, removeToolsByIds, refreshBookings } = useBooking();
-  const { combos } = useTourism();
-  
-  const today = new Date().toISOString().split('T')[0];
+  const { combos, tools } = useTourism();
+
+  const today = toLocalIsoDate();
   const [startDate, setStartDate] = React.useState(today);
   const [endDate, setEndDate] = React.useState(today);
-  
-  const [deliveryOptions, setDeliveryOptions] = React.useState<Record<string, "pickup" | "delivery">>({});
-  const [meetingPoint, setMeetingPoint] = React.useState("");
-  
-  const [payingVendor, setPayingVendor] = React.useState<string | null>(null);
-  const [paidVendors, setPaidVendors] = React.useState<string[]>([]);
-  const [isPaid, setIsPaid] = React.useState(false);
-  const [isLocking, setIsLocking] = React.useState(false);
 
-  // Simulasi Lokasi User (Penyewa)
-  const [userGeo, setUserGeo] = React.useState({ lat: TERNATE_CENTER_LAT, lng: TERNATE_CENTER_LNG });
+  const [deliveryOptions, setDeliveryOptions] = React.useState<
+    Record<string, "pickup" | "delivery">
+  >({});
+  const [meetingPoints, setMeetingPoints] = React.useState<Record<string, string>>({});
+
+  // Kuesioner peminjaman (wajib diisi sebelum ajukan ke pemilik)
+  const [destination, setDestination] = React.useState("");
+  const [participants, setParticipants] = React.useState("2 Orang");
+  const [experience, setExperience] = React.useState("Berpengalaman");
+  const [notes, setNotes] = React.useState("");
+  const [agreedKtp, setAgreedKtp] = React.useState(false);
+
+  const [submittingVendor, setSubmittingVendor] = React.useState<string | null>(null);
+  const [userGeo, setUserGeo] = React.useState({
+    lat: TERNATE_CENTER_LAT,
+    lng: TERNATE_CENTER_LNG,
+  });
+
   React.useEffect(() => {
     if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition((pos) => setUserGeo({ lat: pos.coords.latitude, lng: pos.coords.longitude }));
+      navigator.geolocation.getCurrentPosition((pos) =>
+        setUserGeo({ lat: pos.coords.latitude, lng: pos.coords.longitude })
+      );
     }
   }, []);
 
   const totalDays = React.useMemo(() => {
-    const start = new Date(startDate);
-    const end = new Date(endDate);
+    const start = new Date(`${startDate}T00:00:00`);
+    const end = new Date(`${endDate}T00:00:00`);
     if (end < start) return 1;
     const diffDays = Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24));
     return diffDays + 1;
@@ -52,105 +77,128 @@ export default function CheckoutPage() {
     }, {} as Record<string, typeof selectedTools>);
   }, [selectedTools]);
 
-  // FUNGSI ENTERPRISE: Coba Lock Stok sebelum memunculkan QRIS
-  const handleInitiatePayment = async (vendorName: string, items: typeof selectedTools) => {
-    if (!user) return;
-    setIsLocking(true);
-
-    let allLocked = true;
-    for (const item of items) {
-      const res = await lockToolStock(item.id, startDate, endDate, user.id);
-      if (!res || !res.success) {
-        alert(`Gagal: ${item.name} sudah habis dipesan untuk tanggal tersebut!`);
-        allLocked = false;
-        break;
-      }
+  const handleUseMyGps = (vendorName: string) => {
+    if (!navigator.geolocation) {
+      alert("Browser tidak mendukung GPS.");
+      return;
     }
-
-    setIsLocking(false);
-    if (allLocked) {
-      setPayingVendor(vendorName); // Munculkan QRIS jika berhasil di-lock
-    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const coordsText = `GPS Saya (${pos.coords.latitude.toFixed(5)}, ${pos.coords.longitude.toFixed(5)})`;
+        setUserGeo({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+        setMeetingPoints((prev) => ({ ...prev, [vendorName]: coordsText }));
+      },
+      () => alert("Izin lokasi ditolak. Pilih titik kumpul bersama dari daftar.")
+    );
   };
 
-  const handleSimulatePayment = async (vendorName: string) => {
-    const items = groupedOrders[vendorName];
-    if (!items || items.length === 0) return;
+  const handleSubmitRequest = async (vendorName: string, items: typeof selectedTools) => {
+    if (!user) {
+      alert("Silakan masuk terlebih dahulu.");
+      return;
+    }
+    if (!destination.trim()) {
+      alert("Isi tujuan pemakaian alat terlebih dahulu pada kuesioner.");
+      return;
+    }
+    if (!agreedKtp) {
+      alert("Centang persetujuan membawa KTP asli sebagai jaminan serah terima.");
+      return;
+    }
 
-    setIsPaid(true);
     const deliveryType = deliveryOptions[vendorName] || "pickup";
-    const storeId = items[0].vendorId;
-    const productIds = items.map((i) => i.id);
+    const chosenMeetingPoint = meetingPoints[vendorName] || "";
+    if (deliveryType === "delivery" && !chosenMeetingPoint.trim()) {
+      alert("Pilih lokasi titik temu bersama atau gunakan GPS Anda untuk opsi diantar.");
+      return;
+    }
 
+    setSubmittingVendor(vendorName);
     try {
       const res = await fetch("/api/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          storeId,
-          productIds,
+          storeId: items[0].vendorId,
+          productIds: items.map((i) => i.id),
           startDate,
           endDate,
           deliveryType,
-          meetingPoint,
+          meetingPoint: chosenMeetingPoint,
           userLat: userGeo.lat,
           userLng: userGeo.lng,
+          questionnaire: {
+            destination: destination.trim(),
+            participants,
+            experience,
+            notes,
+            agreedKtp,
+          },
         }),
       });
       const result = await res.json();
       if (!res.ok || !result.success) {
-        alert(result.message || "Gagal menyelesaikan pesanan.");
-        setIsPaid(false);
+        alert(result.message || "Gagal mengirim pengajuan sewa.");
+        setSubmittingVendor(null);
         return;
       }
 
-      const remainingVendors = Object.keys(groupedOrders).filter(
-        (v) => v !== vendorName && !paidVendors.includes(v)
-      );
-      setPaidVendors((prev) => [...prev, vendorName]);
-      removeToolsByIds(productIds);
-      setPayingVendor(null);
-      setIsPaid(false);
+      const remainingVendors = Object.keys(groupedOrders).filter((v) => v !== vendorName);
+      removeToolsByIds(items.map((i) => i.id));
+      await refreshBookings();
+      setSubmittingVendor(null);
 
+      alert("Pengajuan sewa terkirim ke pemilik! Anda dapat membayar setelah pemilik menyetujui.");
       if (remainingVendors.length === 0) {
-        await refreshBookings();
         router.push("/profile");
       }
     } catch {
-      alert("Terjadi gangguan jaringan saat memproses pembayaran.");
-      setIsPaid(false);
+      alert("Terjadi gangguan jaringan saat mengirim pengajuan.");
+      setSubmittingVendor(null);
     }
   };
 
   if (selectedTools.length === 0) {
     return (
-      <main className="min-h-screen bg-[#f4f2eb] pt-32 px-4 text-center text-stone-900">
+      <main className="min-h-screen bg-[#f4f2eb] pt-28 px-4 text-center text-stone-900">
         <Navbar />
-        <div className="max-w-md mx-auto bg-white p-8 border border-stone-300 rounded-none mt-12 space-y-4">
-          <p className="font-mono text-xs text-stone-500">// KERANJANG ALAT KOSONG</p>
+        <div className="max-w-md mx-auto bg-white p-8 border border-stone-300 mt-12 space-y-4">
+          <p className="font-mono text-xs text-stone-500">{"// KERANJANG ALAT KOSONG"}</p>
           <h2 className="text-xl font-bold">Belum Ada Alat Dipilih</h2>
-          <button onClick={() => router.push("/tools")} className="bg-[#1d3a28] text-white px-6 py-2.5 rounded-none font-mono text-xs uppercase font-bold cursor-pointer">Pilih Peralatan</button>
+          <button
+            onClick={() => router.push("/tools")}
+            className="bg-[#1d3a28] text-white px-6 py-2.5 font-mono text-xs uppercase font-bold cursor-pointer"
+          >
+            Pilih Peralatan
+          </button>
         </div>
       </main>
     );
   }
 
   return (
-    <main className="min-h-screen bg-[#f4f2eb] pt-32 pb-32 px-4 sm:px-10 text-stone-900 font-sans">
+    <main className="min-h-screen bg-[#f4f2eb] pt-24 sm:pt-32 pb-32 px-4 sm:px-8 lg:px-10 text-stone-900 font-sans overflow-x-hidden">
       <Navbar />
       <div className="max-w-5xl mx-auto">
         <div className="border-b border-stone-300 pb-6 mb-8">
-          <span className="font-mono text-xs text-[#1d3a28] font-bold uppercase">// FASE 2: TRANSAKSI ALAT SEWA</span>
-          <h1 className="text-4xl font-extrabold tracking-tight mt-1">Selesaikan Pesanan Sewa</h1>
+          <span className="font-mono text-xs text-[#1d3a28] font-bold uppercase">
+            {"// PENGAJUAN SEWA & KUESIONER PEMINJAM"}
+          </span>
+          <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight mt-1">
+            Ajukan Jadwal Pinjam Alat
+          </h1>
+          <p className="text-xs text-stone-600 mt-1">
+            Pengajuan akan diperiksa pemilik terlebih dahulu untuk mencegah bentrok jadwal. Pembayaran dilakukan setelah pemilik menyetujui.
+          </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-8">
-          <div className="md:col-span-7 space-y-6">
-            <div className="bg-white p-6 border border-stone-300 rounded-none space-y-4 shadow-sm">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+          <div className="lg:col-span-6 space-y-6">
+            <div className="bg-white p-5 sm:p-6 border border-stone-300 space-y-4 shadow-sm">
               <h3 className="font-bold text-xs font-mono uppercase tracking-wider text-stone-800 flex items-center gap-2">
-                <Calendar className="w-4 h-4 text-[#1d3a28]" /> Tanggal Sewa Pelaksanaan
+                <Calendar className="w-4 h-4 text-[#1d3a28]" /> 1. Tanggal Sewa Pelaksanaan
               </h3>
-              <div className="grid grid-cols-2 gap-4 text-xs font-mono">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs font-mono">
                 <div>
                   <label className="block text-stone-500 mb-1">Mulai Sewa</label>
                   <input
@@ -162,28 +210,89 @@ export default function CheckoutPage() {
                       setStartDate(nextStart);
                       if (endDate < nextStart) setEndDate(nextStart);
                     }}
-                    className="w-full p-2.5 bg-[#f4f2eb] border border-stone-300 rounded-none"
+                    className="w-full p-2.5 bg-[#f4f2eb] border border-stone-300"
                   />
                 </div>
                 <div>
                   <label className="block text-stone-500 mb-1">Selesai Sewa</label>
-                  <input type="date" min={startDate} value={endDate} onChange={(e) => setEndDate(e.target.value)} className="w-full p-2.5 bg-[#f4f2eb] border border-stone-300 rounded-none" />
+                  <input
+                    type="date"
+                    min={startDate}
+                    value={endDate}
+                    onChange={(e) => setEndDate(e.target.value)}
+                    className="w-full p-2.5 bg-[#f4f2eb] border border-stone-300"
+                  />
                 </div>
               </div>
-              <p className="text-xs font-bold text-[#1d3a28] bg-emerald-50 p-2 border border-emerald-200 rounded-none">Total Durasi Sewa: {totalDays} Hari</p>
+              <p className="text-xs font-bold text-[#1d3a28] bg-emerald-50 p-2.5 border border-emerald-200">
+                Total Durasi Sewa: {totalDays} Hari
+              </p>
             </div>
 
-            <div className="bg-white p-6 border border-stone-300 rounded-none space-y-4 shadow-sm">
-              <h3 className="font-bold text-xs font-mono uppercase tracking-wider text-stone-800 flex items-center gap-2">
-                <MapPin className="w-4 h-4 text-[#1d3a28]" /> Titik Jemput / Pickup Point
+            <div className="bg-white p-5 sm:p-6 border border-stone-300 space-y-4 shadow-sm text-xs">
+              <h3 className="font-bold font-mono uppercase tracking-wider text-stone-800 flex items-center gap-2">
+                <ClipboardCheck className="w-4 h-4 text-[#1d3a28]" /> 2. Kuesioner Peminjaman (Wajib)
               </h3>
-              <input type="text" value={meetingPoint} onChange={(e) => setMeetingPoint(e.target.value)} className="w-full p-3 bg-[#f4f2eb] border border-stone-300 rounded-none text-xs font-sans" />
+              <div>
+                <label className="block font-bold text-stone-700 mb-1">Tujuan / Lokasi Wisata</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Contoh: Pantai Sulamadaha / Pendakian Gamalama"
+                  value={destination}
+                  onChange={(e) => setDestination(e.target.value)}
+                  className="w-full p-2.5 bg-[#f4f2eb] border border-stone-300"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-stone-700 mb-1">Jumlah Peserta</label>
+                  <input
+                    type="text"
+                    value={participants}
+                    onChange={(e) => setParticipants(e.target.value)}
+                    className="w-full p-2.5 bg-[#f4f2eb] border border-stone-300"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-stone-700 mb-1">Pengalaman Pakai Alat</label>
+                  <select
+                    value={experience}
+                    onChange={(e) => setExperience(e.target.value)}
+                    className="w-full p-2.5 bg-[#f4f2eb] border border-stone-300"
+                  >
+                    <option value="Pemula (Perlu Panduan Singkat)">Pemula (Perlu Panduan)</option>
+                    <option value="Pernah Pakai">Pernah Pakai</option>
+                    <option value="Berpengalaman">Berpengalaman</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block font-bold text-stone-700 mb-1">Catatan Tambahan</label>
+                <textarea
+                  rows={2}
+                  placeholder="Rencana jam ambil atau kebutuhan khusus..."
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  className="w-full p-2.5 bg-[#f4f2eb] border border-stone-300"
+                />
+              </div>
+              <label className="flex items-start gap-2 font-semibold text-stone-800 cursor-pointer bg-[#f4f2eb] p-3 border border-stone-200">
+                <input
+                  type="checkbox"
+                  checked={agreedKtp}
+                  onChange={(e) => setAgreedKtp(e.target.checked)}
+                  className="mt-0.5 accent-[#1d3a28]"
+                />
+                <span>
+                  Saya bersedia membawa KTP fisik asli sebagai jaminan saat serah terima dan menjaga alat sesuai ketentuan toko.
+                </span>
+              </label>
             </div>
           </div>
 
-          <div className="md:col-span-5 space-y-8">
+          <div className="lg:col-span-6 space-y-6">
             {Object.entries(groupedOrders).map(([vendorName, items]) => {
-              const isVendorPaid = paidVendors.includes(vendorName);
               const deliveryType = deliveryOptions[vendorName] || "pickup";
               const itemsTotal = items.reduce((sum, i) => sum + i.price, 0) * totalDays;
               const productIdsInStore = items.map((i) => i.id);
@@ -205,101 +314,175 @@ export default function CheckoutPage() {
               const shippingFee = deliveryType === "delivery" ? 15000 : 0;
               const grandTotal = Math.max(0, itemsTotal - comboDiscount) + shippingFee;
 
-              // FUNGSI ENTERPRISE: Cek Jarak Radius 25KM
               const vendorLat = items[0].lat || TERNATE_CENTER_LAT;
               const vendorLng = items[0].lng || TERNATE_CENTER_LNG;
               const distance = calculateDistanceKm(userGeo.lat, userGeo.lng, vendorLat, vendorLng);
               const isDeliveryBlocked = distance > 25;
+              const storeMapsUrl = `https://www.google.com/maps?q=${vendorLat},${vendorLng}`;
+              const matchedStoreTool = tools.find((t) => t.vendorId === items[0].vendorId);
+              const storeLocLabel = matchedStoreTool?.loc || "Ternate";
 
               return (
-                <div key={vendorName} className={`bg-white border rounded-none p-6 shadow-sm ${isVendorPaid ? "border-emerald-500 bg-emerald-50/50" : "border-stone-300"}`}>
-                  <div className="flex justify-between items-center border-b border-stone-200 pb-4 mb-4">
+                <div key={vendorName} className="bg-white border border-stone-300 p-5 sm:p-6 shadow-sm space-y-5">
+                  <div className="flex justify-between items-center border-b border-stone-200 pb-3">
                     <h3 className="font-bold text-lg flex items-center gap-2 text-[#1d3a28]">
                       <Store className="w-5 h-5" /> {vendorName}
                     </h3>
-                    {isVendorPaid && <span className="px-3 py-1 bg-emerald-100 text-emerald-800 text-xs font-bold uppercase rounded-none flex items-center gap-1"><CheckCircle2 className="w-4 h-4"/> Lunas</span>}
+                    <span className="font-mono text-[11px] text-stone-500">{distance} KM dari Anda</span>
                   </div>
 
-                  <div className="space-y-6">
-                    <div>
-                      <h4 className="text-xs font-mono font-bold text-stone-500 mb-2 uppercase">Daftar Barang:</h4>
-                      <ul className="space-y-2">
-                        {items.map((item) => (
-                          <li key={item.id} className="flex justify-between text-sm font-bold text-stone-800">
-                            <span>{item.name}</span>
-                            <span className="font-mono">Rp {item.price.toLocaleString("id-ID")} <span className="text-[10px] font-normal text-stone-500">/hari</span></span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
+                  <div>
+                    <h4 className="text-xs font-mono font-bold text-stone-500 mb-2 uppercase">Daftar Barang:</h4>
+                    <ul className="space-y-1.5">
+                      {items.map((item) => (
+                        <li key={item.id} className="flex justify-between text-xs sm:text-sm font-bold text-stone-800 gap-2">
+                          <span>{item.name}</span>
+                          <span className="font-mono shrink-0">
+                            Rp {item.price.toLocaleString("id-ID")} <span className="text-[10px] font-normal text-stone-500">/hari</span>
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
 
-                    {!isVendorPaid && (
-                      <div className="space-y-3">
-                        <h4 className="text-xs font-mono font-bold text-stone-500 uppercase">Opsi Pengambilan:</h4>
-                        <div className="flex flex-col gap-3">
-                          <label className="flex items-center gap-2 text-sm cursor-pointer">
-                            <input type="radio" name={`delivery-${vendorName}`} checked={deliveryType === "pickup"} onChange={() => setDeliveryOptions(prev => ({...prev, [vendorName]: "pickup"}))} />
-                            <Store className="w-4 h-4 text-stone-600" /> Ambil di Toko (Jarak: {distance} KM)
-                          </label>
-                          
-                          {/* BLOKIR DELIVERY JIKA > 25 KM */}
-                          <label className={`flex items-center gap-2 text-sm ${isDeliveryBlocked ? "text-stone-400 cursor-not-allowed" : "cursor-pointer"}`}>
-                            <input type="radio" name={`delivery-${vendorName}`} disabled={isDeliveryBlocked} checked={deliveryType === "delivery"} onChange={() => setDeliveryOptions(prev => ({...prev, [vendorName]: "delivery"}))} />
-                            <Truck className="w-4 h-4" /> Diantar (Rp 15.000)
-                          </label>
-                          {isDeliveryBlocked && <p className="text-[10px] text-rose-600 font-bold flex items-center gap-1 ml-6"><AlertTriangle className="w-3 h-3"/> Jarak melebihi batas maksimal pengantaran (25 KM).</p>}
+                  <div className="space-y-3 text-xs">
+                    <h4 className="font-mono font-bold text-stone-500 uppercase">3. Opsi Pengambilan & Lokasi:</h4>
+                    <div className="space-y-2">
+                      <label className="flex items-center gap-2 cursor-pointer font-semibold">
+                        <input
+                          type="radio"
+                          name={`delivery-${vendorName}`}
+                          checked={deliveryType === "pickup"}
+                          onChange={() =>
+                            setDeliveryOptions((prev) => ({ ...prev, [vendorName]: "pickup" }))
+                          }
+                        />
+                        <Store className="w-4 h-4 text-[#1d3a28]" /> Ambil Langsung di Toko Pemilik
+                      </label>
+
+                      {deliveryType === "pickup" && (
+                        <div className="ml-6 p-3 bg-[#f4f2eb] border border-stone-300 space-y-2">
+                          <p className="text-[11px] text-stone-700">
+                            <strong>Alamat Toko:</strong> {vendorName} ({storeLocLabel})
+                          </p>
+                          <a
+                            href={storeMapsUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-stone-800 text-stone-900 font-mono text-[10px] font-bold uppercase hover:bg-stone-100"
+                          >
+                            <MapPin className="w-3.5 h-3.5 text-[#1d3a28]" /> Buka Lokasi Toko di Maps <ExternalLink className="w-3 h-3" />
+                          </a>
                         </div>
-                      </div>
-                    )}
+                      )}
 
-                    <div className="bg-[#f9f8f3] p-5 border border-stone-200 rounded-none flex flex-col justify-between">
-                      <div className="space-y-2 text-sm mb-6 font-mono">
-                        <div className="flex justify-between text-stone-600"><span>Subtotal ({totalDays} Hari):</span><span>Rp {itemsTotal.toLocaleString("id-ID")}</span></div>
-                        {comboDiscount > 0 && (
-                          <div className="flex justify-between text-emerald-700 font-bold">
-                            <span>Diskon Kombo ({matchedComboName}):</span>
-                            <span>-Rp {comboDiscount.toLocaleString("id-ID")}</span>
+                      <label className={`flex items-center gap-2 font-semibold ${isDeliveryBlocked ? "text-stone-400 cursor-not-allowed" : "cursor-pointer"}`}>
+                        <input
+                          type="radio"
+                          name={`delivery-${vendorName}`}
+                          disabled={isDeliveryBlocked}
+                          checked={deliveryType === "delivery"}
+                          onChange={() =>
+                            setDeliveryOptions((prev) => ({ ...prev, [vendorName]: "delivery" }))
+                          }
+                        />
+                        <Truck className="w-4 h-4" /> Diantar / Titik Temu Bersama (+Rp 15.000)
+                      </label>
+
+                      {isDeliveryBlocked && (
+                        <p className="text-[10px] text-rose-600 font-bold flex items-center gap-1 ml-6">
+                          <AlertTriangle className="w-3 h-3" /> Jarak melebihi batas maksimal pengantaran (25 KM).
+                        </p>
+                      )}
+
+                      {deliveryType === "delivery" && !isDeliveryBlocked && (
+                        <div className="ml-6 p-3 bg-[#f4f2eb] border border-stone-300 space-y-2">
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleUseMyGps(vendorName)}
+                              className="px-2.5 py-1.5 bg-[#1d3a28] text-white font-mono text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer"
+                            >
+                              <Navigation className="w-3 h-3" /> Pakai Lokasi GPS Saya
+                            </button>
+                            <select
+                              value=""
+                              onChange={(e) => {
+                                if (e.target.value) {
+                                  setMeetingPoints((prev) => ({
+                                    ...prev,
+                                    [vendorName]: e.target.value,
+                                  }));
+                                }
+                              }}
+                              className="flex-1 min-w-[180px] p-1.5 bg-white border border-stone-300 text-[11px]"
+                            >
+                              <option value="">Pilih Titik Temu Bersama...</option>
+                              {SHARED_MEETING_POINTS.map((pt) => (
+                                <option key={pt} value={pt}>
+                                  {pt}
+                                </option>
+                              ))}
+                            </select>
                           </div>
-                        )}
-                        <div className="flex justify-between text-stone-600"><span>Ongkos Kirim:</span><span>Rp {shippingFee.toLocaleString("id-ID")}</span></div>
-                        <div className="flex justify-between font-extrabold text-lg text-[#1d3a28] pt-2 border-t border-stone-300">
-                          <span>Total Bayar:</span><span>Rp {grandTotal.toLocaleString("id-ID")}</span>
+                          <input
+                            type="text"
+                            placeholder="Atau ketik titik temu yang diajukan ke pemilik..."
+                            value={meetingPoints[vendorName] || ""}
+                            onChange={(e) =>
+                              setMeetingPoints((prev) => ({
+                                ...prev,
+                                [vendorName]: e.target.value,
+                              }))
+                            }
+                            className="w-full p-2 bg-white border border-stone-300 text-xs"
+                          />
+                          <p className="text-[10px] text-stone-500">
+                            Lokasi titik temu ini akan dikonfirmasi oleh pemilik toko saat menyetujui pesanan.
+                          </p>
                         </div>
-                      </div>
-
-                      {!isVendorPaid ? (
-                        <button onClick={() => handleInitiatePayment(vendorName, items)} disabled={isLocking} className="w-full py-3 bg-[#1d3a28] hover:bg-[#152a1b] text-white font-bold uppercase tracking-wider rounded-none transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-md disabled:opacity-50">
-                          <QrCode className="w-4 h-4 text-[#c5922e]" /> {isLocking ? "Mengecek Ketersediaan..." : "Bayar Pesanan Ini"}
-                        </button>
-                      ) : (
-                        <button disabled className="w-full py-3 bg-stone-200 text-stone-500 font-bold uppercase tracking-wider rounded-none cursor-not-allowed flex items-center justify-center gap-2">
-                          <CheckCircle2 className="w-4 h-4" /> Pesanan Lunas
-                        </button>
                       )}
                     </div>
+                  </div>
+
+                  <div className="bg-[#f9f8f3] p-4 sm:p-5 border border-stone-200 space-y-4">
+                    <div className="space-y-1.5 text-xs sm:text-sm font-mono">
+                      <div className="flex justify-between text-stone-600">
+                        <span>Subtotal ({totalDays} Hari):</span>
+                        <span>Rp {itemsTotal.toLocaleString("id-ID")}</span>
+                      </div>
+                      {comboDiscount > 0 && (
+                        <div className="flex justify-between text-emerald-700 font-bold">
+                          <span>Diskon Kombo ({matchedComboName}):</span>
+                          <span>-Rp {comboDiscount.toLocaleString("id-ID")}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between text-stone-600">
+                        <span>Ongkos Kirim:</span>
+                        <span>Rp {shippingFee.toLocaleString("id-ID")}</span>
+                      </div>
+                      <div className="flex justify-between font-extrabold text-base sm:text-lg text-[#1d3a28] pt-2 border-t border-stone-300">
+                        <span>Estimasi Total:</span>
+                        <span>Rp {grandTotal.toLocaleString("id-ID")}</span>
+                      </div>
+                    </div>
+
+                    <button
+                      onClick={() => handleSubmitRequest(vendorName, items)}
+                      disabled={submittingVendor === vendorName}
+                      className="w-full py-3 bg-[#1d3a28] hover:bg-[#152a1b] text-white font-bold uppercase tracking-wider transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-md disabled:opacity-50 text-xs"
+                    >
+                      <Send className="w-4 h-4 text-[#c5922e]" />
+                      {submittingVendor === vendorName
+                        ? "Mengirim Pengajuan..."
+                        : "Ajukan Permintaan Sewa (Bayar Setelah Disetujui)"}
+                    </button>
                   </div>
                 </div>
               );
             })}
           </div>
         </div>
-
-        {payingVendor && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/80 backdrop-blur-sm">
-            <div className="relative bg-[#f4f2eb] p-8 rounded-none max-w-sm w-full text-center border border-stone-300 shadow-2xl space-y-6">
-              <button onClick={() => setPayingVendor(null)} disabled={isPaid} className="absolute top-3 right-3 p-1.5 text-stone-500 hover:text-stone-900 cursor-pointer disabled:opacity-40"><X className="w-4 h-4" /></button>
-              <div className="bg-amber-100 text-amber-800 p-2 text-[10px] font-bold uppercase border border-amber-300">Stok Terkunci Selama 15 Menit</div>
-              <h3 className="font-extrabold text-base text-stone-900 uppercase font-mono">PEMBAYARAN QRIS</h3>
-              <p className="text-sm font-bold text-[#1d3a28]">{payingVendor}</p>
-              <div className="bg-white p-4 border border-stone-300 rounded-none inline-block">
-                <img src="https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=GAMTARA-PAYMENT" alt="QRIS Code" className="w-44 h-44 mx-auto" />
-              </div>
-              <button onClick={() => handleSimulatePayment(payingVendor)} disabled={isPaid} className="w-full py-3 bg-[#1d3a28] hover:bg-[#152a1b] text-white rounded-none font-mono text-xs uppercase tracking-wider font-bold cursor-pointer transition-all flex items-center justify-center gap-2">
-                {isPaid ? <><CheckCircle2 className="w-4 h-4 text-emerald-400" /> Pembayaran Berhasil...</> : "Simulasi Bayar Sekarang"}
-              </button>
-            </div>
-          </div>
-        )}
       </div>
     </main>
   );

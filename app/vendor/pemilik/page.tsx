@@ -8,6 +8,7 @@ import {
   ClipboardList,
   Package,
   Layers,
+  User,
   MessageSquare,
   Plus,
   Pencil,
@@ -20,6 +21,8 @@ import {
   X,
   Send,
   CheckCircle2,
+  Check,
+  AlertTriangle,
 } from "lucide-react";
 import { useAuth } from "@/lib/context/auth-context";
 import { useTourism, type ToolItem } from "@/lib/context/tourism-context";
@@ -35,14 +38,21 @@ import {
 import {
   ACCOUNT_STATUS,
   BOOKING_STATUS,
+  TOOL_CATEGORIES,
   USER_ROLE,
   getBookingStatusLabel,
+  splitPlatformRevenue,
 } from "@/lib/constants/domain";
 import {
   SIZE_PRESETS,
   SIZE_SCHEMA_LABELS,
   type SizeSchemaType,
 } from "@/lib/constants/sizes";
+import {
+  findScheduleConflict,
+  getDaysOverdue,
+  isRequestExpired,
+} from "@/lib/utils/schedule-utils";
 import {
   VendorCheckinModal,
   type CheckinOrderData,
@@ -56,13 +66,28 @@ interface VendorBookingRow {
   id: string;
   qr_code_token: string;
   total_amount: number | string;
+  discount_amount?: number | string | null;
+  shipping_fee?: number | string | null;
+  platform_fee?: number | string | null;
+  net_amount?: number | string | null;
   status: string;
+  delivery_type?: string | null;
+  meeting_point?: string | null;
+  agreed_location?: string | null;
+  questionnaire?: {
+    destination?: string;
+    participants?: string;
+    experience?: string;
+    notes?: string;
+  } | null;
   customer?: { full_name?: string | null } | null;
   booking_items?: Array<{
     id: string;
+    product_id: string;
     start_date: string;
     end_date: string;
-    products?: { id: string; name: string } | null;
+    photo_before?: string | null;
+    products?: { id: string; name: string; daily_price?: number | string } | null;
   }> | null;
 }
 
@@ -75,20 +100,28 @@ export default function PemilikDashboardPage() {
   const [activeNav, setActiveNav] = React.useState("overview");
   const [storeId, setStoreId] = React.useState<string>("");
   const [vendorName, setVendorName] = React.useState<string>("");
+  const [storeLocation, setStoreLocation] = React.useState<string>("Ternate");
   const [realOrders, setRealOrders] = React.useState<VendorBookingRow[]>([]);
   const [isLoadingOrders, setIsLoadingOrders] = React.useState(true);
+  const [agreedLocInputs, setAgreedLocInputs] = React.useState<Record<string, string>>({});
+  const [isActingId, setIsActingId] = React.useState<string | null>(null);
 
   const [checkinOrder, setCheckinOrder] = React.useState<CheckinOrderData | null>(null);
   const [checkoutOrder, setCheckoutOrder] = React.useState<CheckoutOrderData | null>(null);
 
-  // Add / Edit Tool Modal State
+  // Add / Edit Tool Modal State (Step 1: Kategori -> Step 2: Nama Barang -> Step 3: Ukuran Sesuai Barang)
   const [isToolModalOpen, setIsToolModalOpen] = React.useState(false);
   const [editingTool, setEditingTool] = React.useState<ToolItem | null>(null);
+  const [selectedCategory, setSelectedCategory] = React.useState("Bahari");
   const [selectedMasterId, setSelectedMasterId] = React.useState("");
   const [newPrice, setNewPrice] = React.useState("50000");
   const [newDesc, setNewDesc] = React.useState("");
   const [sizeType, setSizeType] = React.useState("");
-  const [sizeDetail, setSizeDetail] = React.useState("");
+  const [customSchema, setCustomSchema] = React.useState<SizeSchemaType | null>(null);
+  const [dimP, setDimP] = React.useState("");
+  const [dimL, setDimL] = React.useState("");
+  const [dimT, setDimT] = React.useState("");
+  const [capValue, setCapValue] = React.useState("");
   const [croppedImageFile, setCroppedImageFile] = React.useState<File | null>(null);
   const [croppedImagePreview, setCroppedImagePreview] = React.useState("");
   const [rawCropFile, setRawCropFile] = React.useState<File | null>(null);
@@ -118,17 +151,18 @@ export default function PemilikDashboardPage() {
 
     const { data: store } = await supabase
       .from("stores")
-      .select("id, store_name")
+      .select("id, store_name, location")
       .eq("owner_id", user.id)
       .single();
 
     if (store) {
       setStoreId(store.id);
       setVendorName(store.store_name);
+      setStoreLocation(store.location || "Ternate");
       const { data: bookings } = await supabase
         .from("bookings")
         .select(
-          "id, qr_code_token, total_amount, status, customer:profiles!customer_id(full_name), booking_items(id, start_date, end_date, products(id, name))"
+          "*, customer:profiles!customer_id(full_name), booking_items(id, product_id, start_date, end_date, photo_before, products(id, name, daily_price))"
         )
         .eq("store_id", store.id)
         .order("created_at", { ascending: false });
@@ -149,7 +183,6 @@ export default function PemilikDashboardPage() {
     return () => clearTimeout(timer);
   }, [isLoaded, user, fetchVendorDataAndOrders]);
 
-  // Real-time update pesanan masuk untuk toko ini
   React.useEffect(() => {
     if (!supabase || !storeId) return;
     const channel = supabase
@@ -218,40 +251,101 @@ export default function PemilikDashboardPage() {
   );
   const myCombos = combos.filter((c) => c.storeId === storeId);
 
-  const activeOrderCount = realOrders.filter(
-    (o) => o.status === BOOKING_STATUS.PAID || o.status === BOOKING_STATUS.IN_USE || o.status === BOOKING_STATUS.OVERDUE
-  ).length;
-  const totalRevenue = realOrders
-    .filter((o) => o.status !== BOOKING_STATUS.CANCELLED_FORCE_MAJEURE)
-    .reduce((sum, o) => sum + Number(o.total_amount || 0), 0);
-  const totalRents = myTools.reduce((sum, t) => sum + (t.rentCount || 0), 0);
+  const pendingApprovals = realOrders.filter((o) => {
+    const end = o.booking_items?.[0]?.end_date;
+    return o.status === BOOKING_STATUS.PENDING_APPROVAL && !isRequestExpired(end, o.status);
+  });
 
+  const activeOrderCount = realOrders.filter(
+    (o) =>
+      o.status === BOOKING_STATUS.APPROVED_UNPAID ||
+      o.status === BOOKING_STATUS.PAID ||
+      o.status === BOOKING_STATUS.IN_USE ||
+      o.status === BOOKING_STATUS.OVERDUE
+  ).length;
+
+  // Keuangan Toko: Kotor, Fee 10%, Bersih (90%) + Rincian Per Barang
+  const paidOrders = realOrders.filter((o) =>
+    [
+      BOOKING_STATUS.PAID,
+      BOOKING_STATUS.IN_USE,
+      BOOKING_STATUS.COMPLETED,
+      BOOKING_STATUS.OVERDUE,
+    ].includes(o.status as never)
+  );
+  const totalGross = paidOrders.reduce((s, o) => s + Number(o.total_amount || 0), 0);
+  const totalFee = paidOrders.reduce(
+    (s, o) => s + (Number(o.platform_fee || 0) || splitPlatformRevenue(Number(o.total_amount || 0)).platformFee),
+    0
+  );
+  const totalNet = paidOrders.reduce(
+    (s, o) => s + (Number(o.net_amount || 0) || splitPlatformRevenue(Number(o.total_amount || 0)).netAmount),
+    0
+  );
+
+  // Hitung pendapatan bersih per unit barang (proporsional terhadap diskon kombo)
+  const perToolStats = myTools.map((tool) => {
+    let gross = 0;
+    let rentCount = 0;
+    for (const ord of paidOrders) {
+      const items = ord.booking_items || [];
+      const hasThis = items.some((i) => i.product_id === tool.id);
+      if (!hasThis) continue;
+      rentCount += 1;
+      const first = items[0];
+      const days =
+        first && first.start_date && first.end_date
+          ? Math.max(
+              1,
+              Math.ceil(
+                (new Date(`${first.end_date}T00:00:00`).getTime() -
+                  new Date(`${first.start_date}T00:00:00`).getTime()) /
+                  (1000 * 60 * 60 * 24)
+              ) + 1
+            )
+          : 1;
+      const rawItemGross = tool.price * days;
+      const orderItemsSum = items.reduce(
+        (s, bi) => s + Number(bi.products?.daily_price || tool.price) * days,
+        0
+      );
+      const orderDiscount = Number(ord.discount_amount || 0);
+      const itemDiscountShare =
+        orderItemsSum > 0 ? Math.round((rawItemGross / orderItemsSum) * orderDiscount) : 0;
+      gross += Math.max(0, rawItemGross - itemDiscountShare);
+    }
+    const split = splitPlatformRevenue(gross);
+    return { tool, rentCount, ...split };
+  });
+
+  // Dropdown Nama Barang terfilter per Kategori!
+  const itemsInCategory = masterItems.filter((m) => m.default_category === selectedCategory);
   const selectedMaster =
-    masterItems.find((m) => m.id === selectedMasterId) || masterItems[0] || null;
-  const activeSchema: SizeSchemaType = selectedMaster?.size_schema || "dimensions";
+    itemsInCategory.find((m) => m.id === selectedMasterId) || itemsInCategory[0] || null;
+  const activeSchema: SizeSchemaType = customSchema ?? selectedMaster?.size_schema ?? "none";
   const presetOptions =
-    activeSchema !== "none" && activeSchema !== "dimensions"
+    activeSchema !== "none" && activeSchema !== "dimensions" && activeSchema !== "capacity"
       ? SIZE_PRESETS[activeSchema]
       : null;
 
   const openAddToolModal = (prefill?: ToolItem) => {
     setEditingTool(null);
-    if (prefill) {
-      const matched = masterItems.find(
-        (m) => m.id === prefill.masterItemId || m.name === prefill.name
-      );
-      setSelectedMasterId(matched?.id || masterItems[0]?.id || "");
-      setNewPrice(String(prefill.price));
-      setNewDesc(prefill.desc);
-      setSizeType(prefill.sizeType || "");
-      setSizeDetail(prefill.sizeDetail || "");
-    } else {
-      setSelectedMasterId(masterItems[0]?.id || "");
-      setNewPrice("50000");
-      setNewDesc("");
-      setSizeType("");
-      setSizeDetail("");
-    }
+    const cat = prefill?.category || "Bahari";
+    setSelectedCategory(cat);
+    const catItems = masterItems.filter((m) => m.default_category === cat);
+    const matched = prefill
+      ? masterItems.find((m) => m.id === prefill.masterItemId || m.name === prefill.name)
+      : catItems[0];
+    setSelectedMasterId(matched?.id || catItems[0]?.id || "");
+    setCustomSchema(null);
+    setNewPrice(prefill ? String(prefill.price) : "50000");
+    setNewDesc(prefill?.desc || "");
+    setSizeType(prefill?.sizeType || "");
+    const dimMatch = prefill?.sizeDetail?.match(/(\d+)\s*[×xX]\s*(\d+)\s*[×xX]\s*(\d+)/);
+    setDimP(dimMatch ? dimMatch[1] : "");
+    setDimL(dimMatch ? dimMatch[2] : "");
+    setDimT(dimMatch ? dimMatch[3] : "");
+    setCapValue(dimMatch ? "" : prefill?.sizeDetail || "");
     setCroppedImageFile(null);
     setCroppedImagePreview("");
     setIsToolModalOpen(true);
@@ -259,14 +353,21 @@ export default function PemilikDashboardPage() {
 
   const openEditToolModal = (tool: ToolItem) => {
     setEditingTool(tool);
+    const cat = tool.category || "Camping";
+    setSelectedCategory(cat);
     const matched = masterItems.find(
       (m) => m.id === tool.masterItemId || m.name === tool.name
     );
-    setSelectedMasterId(matched?.id || masterItems[0]?.id || "");
+    setSelectedMasterId(matched?.id || "");
+    setCustomSchema(null);
     setNewPrice(String(tool.price));
     setNewDesc(tool.desc);
     setSizeType(tool.sizeType || "");
-    setSizeDetail(tool.sizeDetail || "");
+    const dimMatch = tool.sizeDetail?.match(/(\d+)\s*[×xX]\s*(\d+)\s*[×xX]\s*(\d+)/);
+    setDimP(dimMatch ? dimMatch[1] : "");
+    setDimL(dimMatch ? dimMatch[2] : "");
+    setDimT(dimMatch ? dimMatch[3] : "");
+    setCapValue(dimMatch ? "" : tool.sizeDetail || "");
     setCroppedImageFile(null);
     setCroppedImagePreview(tool.img);
     setIsToolModalOpen(true);
@@ -283,6 +384,24 @@ export default function PemilikDashboardPage() {
       return;
     }
 
+    let computedSizeType = "";
+    let computedSizeDetail = "";
+    if (activeSchema === "none") {
+      computedSizeType = "";
+      computedSizeDetail = "";
+    } else if (presetOptions) {
+      const chosen = sizeType || presetOptions[0]?.code || "";
+      computedSizeType = chosen;
+      computedSizeDetail = presetOptions.find((p) => p.code === chosen)?.detail || "";
+    } else if (activeSchema === "dimensions") {
+      computedSizeType = "Dimensi";
+      computedSizeDetail =
+        dimP && dimL && dimT ? `${dimP} × ${dimL} × ${dimT} cm` : capValue || "";
+    } else if (activeSchema === "capacity") {
+      computedSizeType = "Kapasitas";
+      computedSizeDetail = capValue;
+    }
+
     setIsSavingTool(true);
     const payload = {
       masterItemId: selectedMaster.id,
@@ -290,19 +409,8 @@ export default function PemilikDashboardPage() {
       category: selectedMaster.default_category,
       desc: newDesc,
       price: Number(newPrice),
-      sizeType:
-        activeSchema === "none"
-          ? "Standar"
-          : presetOptions
-          ? sizeType || presetOptions[0]?.code || ""
-          : "Dimensi",
-      sizeDetail:
-        activeSchema === "none"
-          ? "Ukuran Standar"
-          : presetOptions
-          ? presetOptions.find((p) => p.code === (sizeType || presetOptions[0]?.code))
-              ?.detail || sizeDetail
-          : sizeDetail,
+      sizeType: computedSizeType,
+      sizeDetail: computedSizeDetail,
     };
 
     const res = editingTool
@@ -328,6 +436,29 @@ export default function PemilikDashboardPage() {
       return;
     }
     await refreshData();
+  };
+
+  const handleBookingDecision = async (
+    order: VendorBookingRow,
+    action: "approve" | "reject"
+  ) => {
+    setIsActingId(order.id);
+    try {
+      const res = await fetch("/api/bookings/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action,
+          bookingId: order.id,
+          agreedLocation: agreedLocInputs[order.id] ?? order.meeting_point ?? "",
+        }),
+      });
+      const data = await res.json();
+      alert(data.message);
+      await fetchVendorDataAndOrders();
+    } finally {
+      setIsActingId(null);
+    }
   };
 
   const handleSendItemRequest = async (e: React.FormEvent) => {
@@ -400,10 +531,11 @@ export default function PemilikDashboardPage() {
   };
 
   const navItems: PortalNavItem[] = [
-    { id: "overview", label: "Statistik Toko", icon: <LayoutDashboard className="w-4 h-4" /> },
-    { id: "pesanan", label: "Pesanan Masuk", icon: <ClipboardList className="w-4 h-4" />, badge: activeOrderCount },
+    { id: "overview", label: "Statistik & Keuangan", icon: <LayoutDashboard className="w-4 h-4" /> },
+    { id: "pesanan", label: "Permintaan & Pesanan", icon: <ClipboardList className="w-4 h-4" />, badge: pendingApprovals.length + activeOrderCount },
     { id: "katalog", label: "Unit Barang (CRUD)", icon: <Package className="w-4 h-4" />, badge: myTools.length },
     { id: "combos", label: "Paket Kombo Hemat", icon: <Layers className="w-4 h-4" />, badge: myCombos.length },
+    { id: "profil", label: "Profil Toko", icon: <User className="w-4 h-4" /> },
   ];
 
   return (
@@ -417,109 +549,250 @@ export default function PemilikDashboardPage() {
         <button
           type="button"
           onClick={() => openAddToolModal()}
-          className="px-4 py-2 bg-[#1d3a28] hover:bg-[#152a1b] text-white font-mono text-xs font-bold uppercase flex items-center gap-1.5 cursor-pointer"
+          className="px-3.5 py-2 bg-[#1d3a28] hover:bg-[#152a1b] text-white font-mono text-[11px] sm:text-xs font-bold uppercase flex items-center gap-1.5 cursor-pointer"
         >
-          <Plus className="w-3.5 h-3.5" /> Tambah Unit Barang
+          <Plus className="w-3.5 h-3.5" /> Tambah Unit
         </button>
       }
     >
       {activeNav === "overview" && (
         <div className="space-y-6">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white border border-stone-300 p-5">
-              <span className="font-mono text-[10px] text-stone-500 uppercase">Total Pendapatan</span>
-              <p className="text-2xl font-black text-[#1d3a28] font-mono mt-1">
-                Rp {totalRevenue.toLocaleString("id-ID")}
+              <span className="font-mono text-[10px] text-stone-500 uppercase">Pendapatan Kotor Toko</span>
+              <p className="text-xl sm:text-2xl font-black text-stone-900 font-mono mt-1">
+                Rp {totalGross.toLocaleString("id-ID")}
               </p>
             </div>
             <div className="bg-white border border-stone-300 p-5">
-              <span className="font-mono text-[10px] text-stone-500 uppercase">Pesanan Aktif</span>
-              <p className="text-3xl font-black text-[#c5922e] mt-1">{activeOrderCount}</p>
+              <span className="font-mono text-[10px] text-stone-500 uppercase">Potongan Platform (10%)</span>
+              <p className="text-xl sm:text-2xl font-black text-rose-700 font-mono mt-1">
+                -Rp {totalFee.toLocaleString("id-ID")}
+              </p>
+            </div>
+            <div className="bg-white border-2 border-[#1d3a28] p-5">
+              <span className="font-mono text-[10px] text-[#1d3a28] font-bold uppercase">Pendapatan Bersih Toko</span>
+              <p className="text-xl sm:text-2xl font-black text-[#1d3a28] font-mono mt-1">
+                Rp {totalNet.toLocaleString("id-ID")}
+              </p>
             </div>
             <div className="bg-white border border-stone-300 p-5">
-              <span className="font-mono text-[10px] text-stone-500 uppercase">Unit Alat Terdaftar</span>
-              <p className="text-3xl font-black text-stone-900 mt-1">{myTools.length}</p>
-            </div>
-            <div className="bg-white border border-stone-300 p-5">
-              <span className="font-mono text-[10px] text-stone-500 uppercase">Total Disewa</span>
-              <p className="text-3xl font-black text-stone-900 mt-1">{totalRents}x</p>
+              <span className="font-mono text-[10px] text-stone-500 uppercase">Antrean Persetujuan</span>
+              <p className="text-3xl font-black text-[#c5922e] mt-1">{pendingApprovals.length}</p>
             </div>
           </div>
 
-          <div className="bg-white border border-stone-300 p-6 space-y-3 text-xs">
-            <h3 className="font-mono font-bold uppercase text-[#1d3a28] border-b border-stone-200 pb-2">
-              Aturan Unit & Foto Toko
+          <div className="bg-white border border-stone-300 p-5 sm:p-6 space-y-4">
+            <h3 className="font-mono text-xs font-bold uppercase text-[#1d3a28] border-b border-stone-200 pb-2">
+              Rincian Pendapatan Bersih Per Barang
             </h3>
-            <p className="text-stone-600 leading-relaxed">
-              Setiap unit barang memiliki <strong>stok 1</strong> dengan <strong>foto asli unik</strong> yang telah disesuaikan ke ukuran standar (800×800px). Jika Anda memiliki beberapa barang sejenis dengan kondisi/foto berbeda, gunakan tombol <strong>Tambah Unit Serupa</strong> agar penyewa bisa melihat foto kondisi masing-masing unit secara transparan.
-            </p>
+            {perToolStats.length === 0 ? (
+              <p className="text-xs text-stone-500 font-mono">Belum ada barang terdaftar.</p>
+            ) : (
+              <div className="space-y-2 text-xs">
+                {perToolStats.map(({ tool, rentCount, gross, platformFee, netAmount }) => (
+                  <div key={tool.id} className="p-3 bg-[#f4f2eb] border border-stone-200 flex flex-col sm:flex-row justify-between sm:items-center gap-2">
+                    <div>
+                      <p className="font-bold text-stone-900">
+                        {tool.name} {tool.sizeType ? `(${tool.sizeType})` : ""}
+                      </p>
+                      <p className="font-mono text-[11px] text-stone-600">{rentCount} transaksi sewa</p>
+                    </div>
+                    <div className="font-mono flex flex-wrap gap-3 text-[11px]">
+                      <span>Kotor: Rp {gross.toLocaleString("id-ID")}</span>
+                      <span className="text-rose-700">Fee 10%: Rp {platformFee.toLocaleString("id-ID")}</span>
+                      <strong className="text-[#1d3a28]">Bersih: Rp {netAmount.toLocaleString("id-ID")}</strong>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}
 
       {activeNav === "pesanan" && (
-        <div className="bg-white border border-stone-300 p-6 space-y-4">
+        <div className="bg-white border border-stone-300 p-5 sm:p-6 space-y-4">
           <h3 className="font-bold text-xs font-mono uppercase tracking-wider text-[#1d3a28] border-b border-stone-200 pb-2 flex items-center gap-2">
-            <MessageSquare className="w-4 h-4 text-[#c5922e]" /> Manajemen Pesanan & Serah Terima (Real-Time)
+            <MessageSquare className="w-4 h-4 text-[#c5922e]" /> Pengajuan Masuk, Deteksi Bentrok, & Serah Terima
           </h3>
           {isLoadingOrders ? (
             <p className="text-xs text-stone-500 font-mono py-2">Memuat data pesanan...</p>
           ) : realOrders.length === 0 ? (
-            <p className="text-xs text-stone-500 font-mono py-2">Belum ada pesanan masuk dari penyewa.</p>
+            <p className="text-xs text-stone-500 font-mono py-2">Belum ada pengajuan atau pesanan masuk.</p>
           ) : (
             realOrders.map((ord) => {
               const firstItem = ord.booking_items?.[0];
+              const oStart = firstItem?.start_date || "-";
+              const oEnd = firstItem?.end_date || "-";
+              const expired = isRequestExpired(oEnd, ord.status);
+              const effectiveStatus = expired ? BOOKING_STATUS.EXPIRED_FAILED : ord.status;
+              const overdueDays =
+                effectiveStatus === BOOKING_STATUS.IN_USE || effectiveStatus === BOOKING_STATUS.OVERDUE
+                  ? getDaysOverdue(oEnd)
+                  : 0;
+
               const itemNames = (ord.booking_items || [])
                 .map((bi) => bi.products?.name)
                 .filter(Boolean)
                 .join(", ");
+
+              // Cek apakah ada jadwal bentrok dengan pesanan lain yang sudah disetujui/lunas
+              const conflictingOther =
+                effectiveStatus === BOOKING_STATUS.PENDING_APPROVAL
+                  ? realOrders.find((other) => {
+                      if (other.id === ord.id) return false;
+                      if (
+                        ![
+                          BOOKING_STATUS.APPROVED_UNPAID,
+                          BOOKING_STATUS.PAID,
+                          BOOKING_STATUS.IN_USE,
+                        ].includes(other.status as never)
+                      )
+                        return false;
+                      const otherItem = other.booking_items?.[0];
+                      if (!otherItem) return false;
+                      const shares = (ord.booking_items || []).some((bi) =>
+                        (other.booking_items || []).some((obi) => obi.product_id === bi.product_id)
+                      );
+                      if (!shares) return false;
+                      return findScheduleConflict(otherItem.start_date, otherItem.end_date, oStart, oEnd).hasConflict;
+                    })
+                  : null;
+
               return (
-                <div key={ord.id} className="p-4 bg-[#f4f2eb] border border-stone-300 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 text-xs">
-                  <div>
-                    <p className="font-bold text-sm text-stone-900">Penyewa: {ord.customer?.full_name || "Wisatawan"}</p>
-                    <p className="text-stone-600 font-mono">
-                      Token: {ord.qr_code_token} • Jadwal: {firstItem ? `${firstItem.start_date} s/d ${firstItem.end_date}` : "-"}
-                    </p>
-                    {itemNames && <p className="text-stone-700 mt-0.5"><strong>Alat:</strong> {itemNames}</p>}
-                    <span className="font-bold text-[#1d3a28] mt-1 inline-block uppercase">
-                      Status: {getBookingStatusLabel(ord.status)}
-                    </span>
+                <div key={ord.id} className="p-4 bg-[#f4f2eb] border border-stone-300 space-y-3 text-xs">
+                  <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-stone-300 pb-2">
+                    <div>
+                      <p className="font-bold text-sm text-stone-900">
+                        Penyewa: {ord.customer?.full_name || "Wisatawan"} ({ord.qr_code_token})
+                      </p>
+                      <p className="text-stone-600 font-mono">
+                        Jadwal: {oStart} s/d {oEnd} • Alat: {itemNames}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {overdueDays > 0 && (
+                        <span className="px-2 py-0.5 bg-rose-600 text-white font-mono text-[10px] font-bold uppercase">
+                          LEWAT BATAS {overdueDays} HARI
+                        </span>
+                      )}
+                      <span className="px-2.5 py-1 bg-white border border-stone-300 font-bold text-[#1d3a28] uppercase text-[10px]">
+                        {getBookingStatusLabel(effectiveStatus)}
+                      </span>
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Link href={`/chat/${ord.qr_code_token}`} className="px-3.5 py-2 bg-white border border-stone-800 text-stone-900 text-xs font-bold uppercase font-mono flex items-center gap-1">
-                      <MessageSquare className="w-3.5 h-3.5" /> Chat
-                    </Link>
-                    {ord.status === BOOKING_STATUS.PAID && (
-                      <button
-                        onClick={() =>
-                          setCheckinOrder({
-                            bookingId: ord.id,
-                            orderId: ord.qr_code_token,
-                            clientName: ord.customer?.full_name || "Wisatawan",
-                            items: (ord.booking_items || []).map((bi) => ({
-                              bookingItemId: bi.id,
-                              name: bi.products?.name || "Alat Sewa",
-                            })),
-                          })
-                        }
-                        className="px-4 py-2 bg-[#c5922e] text-stone-900 text-xs font-bold uppercase font-mono cursor-pointer"
-                      >
-                        Check-In (Serah)
-                      </button>
-                    )}
-                    {(ord.status === BOOKING_STATUS.IN_USE || ord.status === BOOKING_STATUS.OVERDUE) && (
-                      <button
-                        onClick={() =>
-                          setCheckoutOrder({
-                            bookingId: ord.id,
-                            orderId: ord.qr_code_token,
-                          })
-                        }
-                        className="px-4 py-2 bg-stone-900 text-white text-xs font-bold uppercase font-mono cursor-pointer"
-                      >
-                        Check-Out (Kembali)
-                      </button>
-                    )}
+
+                  {/* Kuesioner & Lokasi */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-white p-3 border border-stone-200">
+                    <div>
+                      <p className="font-mono text-[10px] font-bold text-stone-500 uppercase">Kuesioner Peminjam</p>
+                      <p>Tujuan: <strong>{ord.questionnaire?.destination || "-"}</strong></p>
+                      <p>Peserta: {ord.questionnaire?.participants || "-"} • Pengalaman: {ord.questionnaire?.experience || "-"}</p>
+                      {ord.questionnaire?.notes && <p className="text-stone-600">Catatan: {ord.questionnaire.notes}</p>}
+                    </div>
+                    <div>
+                      <p className="font-mono text-[10px] font-bold text-stone-500 uppercase">
+                        Pengambilan: {ord.delivery_type === "delivery" ? "Diantar / Titik Temu" : "Ambil di Toko"}
+                      </p>
+                      <p>Lokasi diajukan: <strong>{ord.agreed_location || ord.meeting_point || "-"}</strong></p>
+                      {effectiveStatus === BOOKING_STATUS.PENDING_APPROVAL && ord.delivery_type === "delivery" && (
+                        <input
+                          type="text"
+                          placeholder="Konfirmasi / ubah titik temu yang disetujui..."
+                          value={agreedLocInputs[ord.id] ?? ord.meeting_point ?? ""}
+                          onChange={(e) =>
+                            setAgreedLocInputs((prev) => ({ ...prev, [ord.id]: e.target.value }))
+                          }
+                          className="mt-1.5 w-full p-1.5 bg-[#f4f2eb] border border-stone-300 text-[11px]"
+                        />
+                      )}
+                    </div>
+                  </div>
+
+                  {conflictingOther && (
+                    <div className="p-2.5 bg-rose-50 border border-rose-300 text-rose-800 flex items-center gap-2 font-semibold">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>
+                        Jadwal ini bentrok dengan pesanan {conflictingOther.qr_code_token} yang sudah disetujui/aktif.
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <span className="font-mono font-bold text-[#1d3a28]">
+                      Total: Rp {Number(ord.total_amount).toLocaleString("id-ID")} (Bersih 90%: Rp {splitPlatformRevenue(Number(ord.total_amount)).netAmount.toLocaleString("id-ID")})
+                    </span>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {effectiveStatus === BOOKING_STATUS.PENDING_APPROVAL && (
+                        <>
+                          <button
+                            disabled={isActingId === ord.id}
+                            onClick={() => void handleBookingDecision(ord, "approve")}
+                            className="px-3.5 py-2 bg-[#1d3a28] text-white font-mono text-[11px] font-bold uppercase flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <Check className="w-3.5 h-3.5" /> Setujui Peminjaman
+                          </button>
+                          <button
+                            disabled={isActingId === ord.id}
+                            onClick={() => void handleBookingDecision(ord, "reject")}
+                            className="px-3.5 py-2 bg-rose-600 text-white font-mono text-[11px] font-bold uppercase flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <X className="w-3.5 h-3.5" /> Tolak
+                          </button>
+                        </>
+                      )}
+
+                      {(effectiveStatus === BOOKING_STATUS.PAID ||
+                        effectiveStatus === BOOKING_STATUS.IN_USE ||
+                        effectiveStatus === BOOKING_STATUS.OVERDUE) && (
+                        <Link
+                          href={`/chat/${ord.qr_code_token}`}
+                          className="px-3.5 py-2 bg-white border border-stone-800 text-stone-900 text-xs font-bold uppercase font-mono flex items-center gap-1"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" /> Chat
+                        </Link>
+                      )}
+
+                      {effectiveStatus === BOOKING_STATUS.PAID && (
+                        <button
+                          onClick={() =>
+                            setCheckinOrder({
+                              bookingId: ord.id,
+                              orderId: ord.qr_code_token,
+                              clientName: ord.customer?.full_name || "Wisatawan",
+                              items: (ord.booking_items || []).map((bi) => ({
+                                bookingItemId: bi.id,
+                                name: bi.products?.name || "Alat Sewa",
+                              })),
+                            })
+                          }
+                          className="px-4 py-2 bg-[#c5922e] text-stone-900 text-xs font-bold uppercase font-mono cursor-pointer"
+                        >
+                          Check-In (Serah)
+                        </button>
+                      )}
+
+                      {(effectiveStatus === BOOKING_STATUS.IN_USE ||
+                        effectiveStatus === BOOKING_STATUS.OVERDUE) && (
+                        <button
+                          onClick={() =>
+                            setCheckoutOrder({
+                              bookingId: ord.id,
+                              orderId: ord.qr_code_token,
+                              photoBefore: firstItem?.photo_before || "",
+                              totalAmount: Number(ord.total_amount || 0),
+                              netAmount: Number(ord.net_amount || 0),
+                              ownerId: user.id,
+                            })
+                          }
+                          className="px-4 py-2 bg-stone-900 text-white text-xs font-bold uppercase font-mono cursor-pointer"
+                        >
+                          Check-Out (Kembali)
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               );
@@ -529,15 +802,15 @@ export default function PemilikDashboardPage() {
       )}
 
       {activeNav === "katalog" && (
-        <div className="bg-white border border-stone-300 p-6 space-y-4">
+        <div className="bg-white border border-stone-300 p-5 sm:p-6 space-y-4">
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-stone-200 pb-4">
             <div>
               <h3 className="font-bold text-xs font-mono uppercase tracking-wider text-[#1d3a28]">
                 Daftar Unit Barang Toko ({myTools.length})
               </h3>
-              <p className="text-[11px] text-stone-500">1 unit = 1 foto unik. Anda bisa edit, hapus, atau tambah unit serupa dengan foto terbaru.</p>
+              <p className="text-[11px] text-stone-500">1 unit = 1 stok dengan foto kondisi asli yang seragam (800×800px).</p>
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <button
                 onClick={() => setIsRequestItemOpen(true)}
                 className="px-3.5 py-2 bg-white border border-stone-800 text-stone-900 font-mono text-xs font-bold uppercase cursor-pointer"
@@ -585,7 +858,6 @@ export default function PemilikDashboardPage() {
                       <button
                         onClick={() => openAddToolModal(t)}
                         className="px-2.5 py-1.5 bg-[#1d3a28] text-white font-mono text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer"
-                        title="Tambah unit lain dengan foto terbaru"
                       >
                         <Copy className="w-3 h-3" /> Tambah Unit Serupa
                       </button>
@@ -605,14 +877,14 @@ export default function PemilikDashboardPage() {
       )}
 
       {activeNav === "combos" && (
-        <div className="bg-white border border-stone-300 p-6 space-y-4">
-          <div className="flex justify-between items-center border-b border-stone-200 pb-4">
+        <div className="bg-white border border-stone-300 p-5 sm:p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-stone-200 pb-4">
             <div>
               <h3 className="font-bold text-xs font-mono uppercase tracking-wider text-[#1d3a28]">
                 Paket Kombo Hemat ({myCombos.length})
               </h3>
               <p className="text-[11px] text-stone-500">
-                Gabungkan beberapa barang berkaitan (mis. Masker + Fins + Pelampung) dengan potongan harga otomatis.
+                Gabungkan beberapa barang berkaitan dengan potongan harga otomatis.
               </p>
             </div>
             <button
@@ -662,7 +934,26 @@ export default function PemilikDashboardPage() {
         </div>
       )}
 
-      {/* Modal Tambah / Edit Unit Barang */}
+      {activeNav === "profil" && (
+        <div className="bg-white border border-stone-300 p-6 max-w-xl space-y-4 text-xs">
+          <h3 className="font-mono font-bold uppercase text-[#1d3a28] border-b border-stone-200 pb-2">
+            Identitas Toko & Pemilik
+          </h3>
+          <div className="flex items-center gap-4">
+            <img src={user.avatar || "/default-avatar.jpeg"} alt={user.name} className="w-16 h-16 object-cover border border-stone-300" />
+            <div>
+              <p className="font-bold text-base">{vendorName}</p>
+              <p className="text-stone-600 font-mono">Pemilik: {user.name} • Lokasi: {storeLocation}</p>
+              <p className="text-stone-600 font-mono">{user.email} • {user.phone}</p>
+            </div>
+          </div>
+          <p className="text-stone-500">
+            Catatan: Profil toko berada langsung di portal khusus Penyedia ini agar terpisah penuh dari tampilan Wisatawan.
+          </p>
+        </div>
+      )}
+
+      {/* Modal Tambah / Edit Unit Barang: Kategori -> Nama Barang -> Ukuran Khusus Barang */}
       {isToolModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/80 backdrop-blur-sm">
           <div className="w-full max-w-lg bg-[#f4f2eb] border border-stone-800 p-6 space-y-4 max-h-[92vh] overflow-y-auto">
@@ -674,9 +965,41 @@ export default function PemilikDashboardPage() {
             </div>
 
             <form onSubmit={handleSaveTool} className="space-y-3 text-xs">
+              {/* Step 1: Pilih Kategori dulu */}
+              <div>
+                <label className="block font-bold mb-1">1. Pilih Kategori Barang</label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {TOOL_CATEGORIES.filter((c) => c !== "Semua").map((cat) => (
+                    <button
+                      type="button"
+                      key={cat}
+                      onClick={() => {
+                        setSelectedCategory(cat);
+                        const firstInCat = masterItems.find((m) => m.default_category === cat);
+                        setSelectedMasterId(firstInCat?.id || "");
+                        setCustomSchema(null);
+                        setSizeType("");
+                        setDimP("");
+                        setDimL("");
+                        setDimT("");
+                        setCapValue("");
+                      }}
+                      className={`py-2 px-2 border font-mono text-[11px] font-bold uppercase cursor-pointer ${
+                        selectedCategory === cat
+                          ? "bg-[#1d3a28] text-white border-[#1d3a28]"
+                          : "bg-white text-stone-700 border-stone-300"
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Step 2: Nama Barang khusus di kategori terpilih */}
               <div>
                 <div className="flex justify-between items-center mb-1">
-                  <label className="font-bold">Nama Barang (Dropdown Standar)</label>
+                  <label className="font-bold">2. Pilih Nama Barang ({selectedCategory})</label>
                   <button
                     type="button"
                     onClick={() => {
@@ -693,25 +1016,54 @@ export default function PemilikDashboardPage() {
                   value={selectedMaster?.id || ""}
                   onChange={(e) => {
                     setSelectedMasterId(e.target.value);
+                    setCustomSchema(null);
                     setSizeType("");
-                    setSizeDetail("");
+                    setDimP("");
+                    setDimL("");
+                    setDimT("");
+                    setCapValue("");
                   }}
                   className="w-full p-2.5 bg-white border border-stone-300 font-bold"
                 >
-                  {masterItems.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name} ({m.default_category})
-                    </option>
-                  ))}
+                  {itemsInCategory.length === 0 ? (
+                    <option value="">Belum ada nama barang di kategori ini</option>
+                  ) : (
+                    itemsInCategory.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
 
-              {activeSchema !== "none" && (
+              {/* Step 3: Muncul HANYA ukuran yang sesuai barang yang dipilih (bisa disesuaikan bila perlu) */}
+              {selectedMaster && (
                 <div className="p-3 bg-white border border-stone-300 space-y-2">
-                  <label className="block font-bold text-[#1d3a28] font-mono text-[11px] uppercase">
-                    Ukuran / Dimensi ({SIZE_SCHEMA_LABELS[activeSchema]})
-                  </label>
-                  {presetOptions ? (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <label className="font-bold text-[#1d3a28] font-mono text-[11px] uppercase">
+                      3. Ukuran {selectedMaster.name}
+                    </label>
+                    <select
+                      value={activeSchema}
+                      onChange={(e) => {
+                        setCustomSchema(e.target.value as SizeSchemaType);
+                        setSizeType("");
+                      }}
+                      className="p-1 bg-[#f4f2eb] border border-stone-300 text-[10px] font-mono"
+                    >
+                      {(Object.keys(SIZE_SCHEMA_LABELS) as SizeSchemaType[]).map((k) => (
+                        <option key={k} value={k}>
+                          {SIZE_SCHEMA_LABELS[k]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {activeSchema === "none" ? (
+                    <p className="text-[11px] text-stone-500 font-mono">
+                      Barang ini tidak memerlukan ukuran khusus.
+                    </p>
+                  ) : presetOptions ? (
                     <select
                       required
                       value={sizeType || presetOptions[0]?.code || ""}
@@ -724,13 +1076,28 @@ export default function PemilikDashboardPage() {
                         </option>
                       ))}
                     </select>
+                  ) : activeSchema === "dimensions" ? (
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <span className="block text-[10px] text-stone-500 mb-0.5">Panjang (cm)</span>
+                        <input type="number" min={1} required value={dimP} onChange={(e) => setDimP(e.target.value)} placeholder="200" className="w-full p-2 bg-[#f4f2eb] border border-stone-300" />
+                      </div>
+                      <div>
+                        <span className="block text-[10px] text-stone-500 mb-0.5">Lebar (cm)</span>
+                        <input type="number" min={1} required value={dimL} onChange={(e) => setDimL(e.target.value)} placeholder="200" className="w-full p-2 bg-[#f4f2eb] border border-stone-300" />
+                      </div>
+                      <div>
+                        <span className="block text-[10px] text-stone-500 mb-0.5">Tinggi (cm)</span>
+                        <input type="number" min={1} required value={dimT} onChange={(e) => setDimT(e.target.value)} placeholder="135" className="w-full p-2 bg-[#f4f2eb] border border-stone-300" />
+                      </div>
+                    </div>
                   ) : (
                     <input
                       type="text"
                       required
-                      placeholder="Contoh: 200 x 200 x 135 cm (4 Orang) atau 60 Liter"
-                      value={sizeDetail}
-                      onChange={(e) => setSizeDetail(e.target.value)}
+                      placeholder="Contoh: 60 Liter / Kapasitas 4 Orang"
+                      value={capValue}
+                      onChange={(e) => setCapValue(e.target.value)}
                       className="w-full p-2 bg-[#f4f2eb] border border-stone-300"
                     />
                   )}
@@ -772,7 +1139,7 @@ export default function PemilikDashboardPage() {
                     className="w-32 h-32 object-cover border border-stone-400"
                   />
                 )}
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <label className="flex-1 py-2.5 px-3 bg-[#f4f2eb] border border-stone-400 text-center font-mono text-[11px] font-bold uppercase cursor-pointer hover:bg-stone-200 flex items-center justify-center gap-1.5">
                     <Upload className="w-3.5 h-3.5" /> Pilih Galeri
                     <input
@@ -835,7 +1202,7 @@ export default function PemilikDashboardPage() {
                 <label className="block font-bold mb-1">Nama Barang yang Diajukan</label>
                 <input type="text" required value={reqItemName} onChange={(e) => setReqItemName(e.target.value)} placeholder="Mis. Kayak Tandem Inflatable" className="w-full p-2.5 bg-white border border-stone-300" />
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
                   <label className="block font-bold mb-1">Kategori</label>
                   <select value={reqItemCat} onChange={(e) => setReqItemCat(e.target.value)} className="w-full p-2 bg-white border border-stone-300">
@@ -910,7 +1277,6 @@ export default function PemilikDashboardPage() {
         </div>
       )}
 
-      {/* Modal Crop Wajib untuk Foto Barang */}
       <ImageCropModal
         file={rawCropFile}
         title="Edit & Standarkan Foto Barang"

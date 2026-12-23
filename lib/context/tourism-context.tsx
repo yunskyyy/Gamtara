@@ -8,8 +8,15 @@ import {
   fetchRealTools,
   type ComboPackageRecord,
   type MasterItemRecord,
+  type SpotRateEntry,
 } from "@/services/tourism-service";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+
+export interface ToolCalendarEntry {
+  startDate: string;
+  endDate: string;
+  status: string;
+}
 
 export interface ToolItem {
   id: string;
@@ -33,6 +40,8 @@ export interface ToolItem {
   lng: number;
   img: string;
   profileId?: string;
+  activeSchedule?: ToolCalendarEntry[];
+  pendingRequestCount?: number;
 }
 
 export interface GuideItem {
@@ -40,11 +49,15 @@ export interface GuideItem {
   name: string;
   desc: string;
   lang: string;
+  experienceYears?: number;
+  certification?: string;
   origin: string;
   address: string;
   gender: "Laki-laki" | "Perempuan";
   specialtySpot?: string;
   specialtySpots: string[];
+  spotRates?: SpotRateEntry[];
+  blockedDates?: string[];
   status: "available" | "busy" | "Tersedia" | "Sibuk";
   price: number;
   rating: number;
@@ -155,6 +168,12 @@ export function TourismProvider({ children }: { children: React.ReactNode }) {
     const channel = supabase
       .channel("tourism_live_sync")
       .on("postgres_changes", { event: "*", schema: "public", table: "products" }, () => {
+        void loadData();
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "booking_items" }, () => {
+        void loadData();
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "bookings" }, () => {
         void loadData();
       })
       .on("postgres_changes", { event: "*", schema: "public", table: "combo_packages" }, () => {

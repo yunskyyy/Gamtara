@@ -16,7 +16,7 @@ export function HeroSection() {
           <span className="font-mono text-xs text-[#1d3a28] tracking-widest uppercase mb-6 block font-bold">
             [ EXPEDITION JOURNAL 2025 ]
           </span>
-          <h1 className={`${playfair.className} text-6xl sm:text-8xl font-black italic text-stone-900 leading-[0.9] tracking-tight mb-8`}>
+          <h1 className={`${playfair.className} text-4xl sm:text-6xl lg:text-8xl font-black italic text-stone-900 leading-[0.95] tracking-tight mb-6 sm:mb-8`}>
             Petualangan <br />
             <span className="not-italic text-[#1d3a28]">Tanpa Batas.</span>
           </h1>

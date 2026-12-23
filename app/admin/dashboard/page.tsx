@@ -11,13 +11,16 @@ import {
   RefreshCw,
   UserPlus,
   Eye,
+  EyeOff,
   Check,
   X,
   ShieldX,
   DollarSign,
+  Send,
+  Ban,
 } from "lucide-react";
 import { useAuth, type UserProfile } from "@/lib/context/auth-context";
-import { useBooking } from "@/lib/context/booking-context";
+import { useBooking, type DisputeItem } from "@/lib/context/booking-context";
 import { useTourism } from "@/lib/context/tourism-context";
 import {
   RolePortalShell,
@@ -25,9 +28,15 @@ import {
 } from "@/components/layout/role-portal-shell";
 import {
   ACCOUNT_STATUS,
+  BOOKING_STATUS,
   DISPUTE_STATUS,
+  DISPUTE_STATUS_LABEL,
+  GUIDE_REQUEST_STATUS,
   ITEM_REQUEST_STATUS,
+  PAYOUT_STATUS,
   USER_ROLE,
+  normalizeGuideRequestStatus,
+  splitPlatformRevenue,
   type UserRole,
 } from "@/lib/constants/domain";
 import {
@@ -48,6 +57,14 @@ interface ItemNameRequestRow {
   stores?: { store_name?: string | null } | null;
 }
 
+const PAID_BOOKING_STATUSES = new Set<string>([
+  BOOKING_STATUS.PAID,
+  BOOKING_STATUS.IN_USE,
+  BOOKING_STATUS.COMPLETED,
+  BOOKING_STATUS.OVERDUE,
+  BOOKING_STATUS.DISPUTE_UNPAID,
+]);
+
 export default function AdminDashboardPage() {
   const {
     user,
@@ -57,23 +74,39 @@ export default function AdminDashboardPage() {
     refreshUsers,
     isLoaded,
   } = useAuth();
-  const { storeOrders, disputes, payouts, resolveDispute, refreshBookings } =
-    useBooking();
-  const { masterItems, tools, refreshData } = useTourism();
+  const {
+    storeOrders,
+    guideRequests,
+    disputes,
+    payouts,
+    runDisputeAction,
+    runPayoutAction,
+    refreshBookings,
+  } = useBooking();
+  const { masterItems, tools, guides, refreshData } = useTourism();
 
   const supabase = React.useMemo(() => getSupabaseBrowserClient(), []);
 
   const [activeNav, setActiveNav] = React.useState("overview");
   const [roleFilter, setRoleFilter] = React.useState<"all" | UserRole>("all");
+  const [selectedStoreId, setSelectedStoreId] = React.useState<string>("all");
+  const [selectedGuideId, setSelectedGuideId] = React.useState<string>("all");
+
   const [selectedUser, setSelectedUser] = React.useState<UserProfile | null>(null);
+  const [reviewingDispute, setReviewingDispute] = React.useState<DisputeItem | null>(null);
+  const [adjustedFine, setAdjustedFine] = React.useState("0");
+  const [adminNotes, setAdminNotes] = React.useState("");
+  const [payoutRefInputs, setPayoutRefInputs] = React.useState<Record<string, string>>({});
   const [itemRequests, setItemRequests] = React.useState<ItemNameRequestRow[]>([]);
   const [isRefreshing, setIsRefreshing] = React.useState(false);
+  const [isBusy, setIsBusy] = React.useState(false);
 
   // Add User Modal (SuperAdmin creates user directly as ACTIVE)
   const [isAddUserOpen, setIsAddUserOpen] = React.useState(false);
   const [newName, setNewName] = React.useState("");
   const [newEmail, setNewEmail] = React.useState("");
   const [newPassword, setNewPassword] = React.useState("");
+  const [showNewPassword, setShowNewPassword] = React.useState(false);
   const [newNik, setNewNik] = React.useState("");
   const [newPhone, setNewPhone] = React.useState("");
   const [newOrigin, setNewOrigin] = React.useState("Ternate");
@@ -168,27 +201,111 @@ export default function AdminDashboardPage() {
     (r) => r.status === ITEM_REQUEST_STATUS.PENDING
   );
   const activeDisputes = disputes.filter(
-    (d) => d.status === DISPUTE_STATUS.INVESTIGATING
+    (d) =>
+      d.status === DISPUTE_STATUS.INVESTIGATING ||
+      d.status === DISPUTE_STATUS.APPROVED
   );
+  const scheduledPayouts = payouts.filter((p) => p.status === PAYOUT_STATUS.SCHEDULED);
 
   const customers = registeredUsers.filter((u) => u.role === USER_ROLE.CUSTOMER);
   const vendors = registeredUsers.filter((u) => u.role === USER_ROLE.VENDOR);
-  const guides = registeredUsers.filter((u) => u.role === USER_ROLE.GUIDE);
-  const admins = registeredUsers.filter((u) => u.role === USER_ROLE.ADMIN);
+  const guideUsers = registeredUsers.filter((u) => u.role === USER_ROLE.GUIDE);
 
   const filteredUsers =
     roleFilter === "all"
       ? registeredUsers
       : registeredUsers.filter((u) => u.role === roleFilter);
 
-  const totalGmv = storeOrders.reduce((sum, o) => sum + Number(o.totalPrice || 0), 0);
+  // ========================================================================
+  // STATISTIK KEUANGAN RINCI (Alat, Pemandu, Keseluruhan, Per Toko, Per Barang, Per Pemandu)
+  // ========================================================================
+  const paidStoreOrders = storeOrders.filter((o) => PAID_BOOKING_STATUSES.has(o.status));
+  const paidGuideReqs = guideRequests.filter((r) => {
+    const n = normalizeGuideRequestStatus(r.status);
+    return n === GUIDE_REQUEST_STATUS.PAID || n === GUIDE_REQUEST_STATUS.COMPLETED;
+  });
+
+  const storeGrossTotal = paidStoreOrders.reduce((s, o) => s + o.totalPrice, 0);
+  const storeFeeTotal = paidStoreOrders.reduce((s, o) => s + o.platformFee, 0);
+  const storeNetTotal = paidStoreOrders.reduce((s, o) => s + o.netAmount, 0);
+
+  const guideGrossTotal = paidGuideReqs.reduce((s, r) => s + r.price, 0);
+  const guideFeeTotal = paidGuideReqs.reduce((s, r) => s + r.platformFee, 0);
+  const guideNetTotal = paidGuideReqs.reduce((s, r) => s + r.netAmount, 0);
+
+  const overallGross = storeGrossTotal + guideGrossTotal;
+  const overallPlatformFee = storeFeeTotal + guideFeeTotal;
+  const overallPartnerNet = storeNetTotal + guideNetTotal;
+
+  // Daftar Toko unik dari tools & orders
+  const storeOptionsMap = new Map<string, string>();
+  tools.forEach((t) => storeOptionsMap.set(t.vendorId, t.ownerName));
+  paidStoreOrders.forEach((o) => {
+    if (o.storeId) storeOptionsMap.set(o.storeId, o.ownerName);
+  });
+  const storeOptions = Array.from(storeOptionsMap.entries());
+
+  const filteredStoreOrders =
+    selectedStoreId === "all"
+      ? paidStoreOrders
+      : paidStoreOrders.filter((o) => o.storeId === selectedStoreId);
+  const filteredStoreGross = filteredStoreOrders.reduce((s, o) => s + o.totalPrice, 0);
+  const filteredStoreFee = filteredStoreOrders.reduce((s, o) => s + o.platformFee, 0);
+  const filteredStoreNet = filteredStoreOrders.reduce((s, o) => s + o.netAmount, 0);
+
+  // Pendapatan bersih per barang (untuk toko terpilih atau semua toko)
+  const relevantTools =
+    selectedStoreId === "all"
+      ? tools
+      : tools.filter((t) => t.vendorId === selectedStoreId);
+  const perProductFinance = relevantTools.map((tool) => {
+    let gross = 0;
+    let count = 0;
+    for (const ord of filteredStoreOrders) {
+      if (!ord.items.some((i) => i.id === tool.id)) continue;
+      count += 1;
+      const days =
+        ord.startDate !== "-" && ord.endDate !== "-"
+          ? Math.max(
+              1,
+              Math.ceil(
+                (new Date(`${ord.endDate}T00:00:00`).getTime() -
+                  new Date(`${ord.startDate}T00:00:00`).getTime()) /
+                  (1000 * 60 * 60 * 24)
+              ) + 1
+            )
+          : 1;
+      const rawItemGross = tool.price * days;
+      const orderItemsSum = ord.items.reduce((s, it) => s + Number(it.price || 0) * days, 0);
+      const itemDiscountShare =
+        orderItemsSum > 0
+          ? Math.round((rawItemGross / orderItemsSum) * Number(ord.discountAmount || 0))
+          : 0;
+      gross += Math.max(0, rawItemGross - itemDiscountShare);
+    }
+    return { tool, count, ...splitPlatformRevenue(gross) };
+  });
+
+  // Daftar Pemandu unik
+  const guideOptionsMap = new Map<string, string>();
+  guides.forEach((g) => guideOptionsMap.set(g.id, g.name));
+  paidGuideReqs.forEach((r) => guideOptionsMap.set(r.guideId, r.guideName));
+  const guideOptions = Array.from(guideOptionsMap.entries());
+
+  const filteredGuideReqs =
+    selectedGuideId === "all"
+      ? paidGuideReqs
+      : paidGuideReqs.filter((r) => r.guideId === selectedGuideId);
+  const filteredGuideGross = filteredGuideReqs.reduce((s, r) => s + r.price, 0);
+  const filteredGuideFee = filteredGuideReqs.reduce((s, r) => s + r.platformFee, 0);
+  const filteredGuideNet = filteredGuideReqs.reduce((s, r) => s + r.netAmount, 0);
 
   const navItems: PortalNavItem[] = [
-    { id: "overview", label: "Ringkasan & Statistik", icon: <LayoutDashboard className="w-4 h-4" /> },
+    { id: "overview", label: "Statistik & Keuangan", icon: <LayoutDashboard className="w-4 h-4" /> },
     { id: "users", label: "Manajemen Pengguna", icon: <Users className="w-4 h-4" />, badge: registeredUsers.length },
     { id: "kyc", label: "Verifikasi Mitra (KYC)", icon: <UserCheck className="w-4 h-4" />, badge: pendingMitra.length },
     { id: "catalog", label: "Master & Request Barang", icon: <PackageCheck className="w-4 h-4" />, badge: pendingItemRequests.length },
-    { id: "disputes", label: "Sengketa & Payout", icon: <ShieldAlert className="w-4 h-4" />, badge: activeDisputes.length },
+    { id: "disputes", label: "Sengketa & Payout", icon: <ShieldAlert className="w-4 h-4" />, badge: activeDisputes.length + scheduledPayouts.length },
   ];
 
   const handleCreateUser = async (e: React.FormEvent) => {
@@ -286,11 +403,11 @@ export default function AdminDashboardPage() {
       activeNav={activeNav}
       onSelectNav={setActiveNav}
       headerRight={
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <button
             type="button"
             onClick={() => setIsAddUserOpen(true)}
-            className="px-3.5 py-2 bg-[#1d3a28] hover:bg-[#152a1b] text-white text-xs font-mono font-bold uppercase flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-2 bg-[#1d3a28] hover:bg-[#152a1b] text-white text-[11px] sm:text-xs font-mono font-bold uppercase flex items-center gap-1.5 cursor-pointer"
           >
             <UserPlus className="w-3.5 h-3.5" /> Tambah User
           </button>
@@ -298,7 +415,7 @@ export default function AdminDashboardPage() {
             type="button"
             onClick={handleRefreshAll}
             disabled={isRefreshing}
-            className="px-3.5 py-2 bg-white border border-stone-300 hover:bg-stone-100 text-stone-800 text-xs font-mono font-bold uppercase flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            className="px-3 py-2 bg-white border border-stone-300 hover:bg-stone-100 text-stone-800 text-[11px] sm:text-xs font-mono font-bold uppercase flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
             Refresh
@@ -308,77 +425,153 @@ export default function AdminDashboardPage() {
     >
       {activeNav === "overview" && (
         <div className="space-y-6">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          {/* Ringkasan Keuangan Keseluruhan */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white border border-stone-300 p-5">
-              <span className="font-mono text-[10px] text-stone-500 uppercase">Total Pengguna</span>
-              <p className="text-3xl font-black text-stone-900 mt-1">{registeredUsers.length}</p>
+              <span className="font-mono text-[10px] text-stone-500 uppercase">Pendapatan Keseluruhan (Kotor)</span>
+              <p className="text-2xl font-black text-stone-900 font-mono mt-1">
+                Rp {overallGross.toLocaleString("id-ID")}
+              </p>
               <p className="text-[11px] text-stone-500 mt-1">
-                {customers.length} Wisatawan • {vendors.length} Toko • {guides.length} Pemandu
+                {paidStoreOrders.length} Sewa Alat + {paidGuideReqs.length} Jasa Pemandu
+              </p>
+            </div>
+            <div className="bg-white border-2 border-[#1d3a28] p-5">
+              <span className="font-mono text-[10px] text-[#1d3a28] font-bold uppercase">Pendapatan Bersih Platform (10%)</span>
+              <p className="text-2xl font-black text-[#1d3a28] font-mono mt-1">
+                Rp {overallPlatformFee.toLocaleString("id-ID")}
+              </p>
+              <p className="text-[11px] text-stone-500 mt-1">
+                Bersih Mitra (90%): Rp {overallPartnerNet.toLocaleString("id-ID")}
               </p>
             </div>
             <div className="bg-white border border-stone-300 p-5">
-              <span className="font-mono text-[10px] text-stone-500 uppercase">Total GMV Transaksi</span>
-              <p className="text-2xl font-black text-[#1d3a28] mt-1 font-mono">
-                Rp {totalGmv.toLocaleString("id-ID")}
+              <span className="font-mono text-[10px] text-stone-500 uppercase">Semua Pemilik Barang</span>
+              <p className="text-xl font-black text-[#c5922e] font-mono mt-1">
+                Rp {storeGrossTotal.toLocaleString("id-ID")}
               </p>
-              <p className="text-[11px] text-stone-500 mt-1">{storeOrders.length} Total Pesanan</p>
-            </div>
-            <div className="bg-white border border-stone-300 p-5">
-              <span className="font-mono text-[10px] text-stone-500 uppercase">Unit Alat Aktif</span>
-              <p className="text-3xl font-black text-[#c5922e] mt-1">{tools.length}</p>
-              <p className="text-[11px] text-stone-500 mt-1">
-                {masterItems.length} Nama Standar
+              <p className="text-[11px] text-stone-600 font-mono mt-1">
+                Bersih Toko: Rp {storeNetTotal.toLocaleString("id-ID")}
               </p>
             </div>
             <div className="bg-white border border-stone-300 p-5">
-              <span className="font-mono text-[10px] text-stone-500 uppercase">Antrean Persetujuan</span>
-              <p className="text-3xl font-black text-rose-600 mt-1">
-                {pendingMitra.length + pendingItemRequests.length}
+              <span className="font-mono text-[10px] text-stone-500 uppercase">Semua Pemandu Wisata</span>
+              <p className="text-xl font-black text-[#1d3a28] font-mono mt-1">
+                Rp {guideGrossTotal.toLocaleString("id-ID")}
               </p>
-              <p className="text-[11px] text-stone-500 mt-1">
-                {pendingMitra.length} Mitra • {pendingItemRequests.length} Nama Barang
+              <p className="text-[11px] text-stone-600 font-mono mt-1">
+                Bersih Pemandu: Rp {guideNetTotal.toLocaleString("id-ID")}
               </p>
             </div>
           </div>
 
+          {/* Filter Rinci Per Toko Barang & Per Barang */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="bg-white border border-stone-300 p-6 space-y-3">
-              <h3 className="font-mono text-xs font-bold uppercase text-[#1d3a28] border-b border-stone-200 pb-2">
-                Sebaran Pengguna Per Kategori
-              </h3>
-              <div className="space-y-2 text-xs font-mono">
-                <div className="flex justify-between p-2.5 bg-[#f4f2eb]"><span>Wisatawan (Customer)</span><strong>{customers.length}</strong></div>
-                <div className="flex justify-between p-2.5 bg-[#f4f2eb]"><span>Penyedia Alat (Vendor)</span><strong>{vendors.length}</strong></div>
-                <div className="flex justify-between p-2.5 bg-[#f4f2eb]"><span>Pemandu Wisata (Guide)</span><strong>{guides.length}</strong></div>
-                <div className="flex justify-between p-2.5 bg-[#f4f2eb]"><span>SuperAdmin</span><strong>{admins.length}</strong></div>
+            <div className="bg-white border border-stone-300 p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-stone-200 pb-3">
+                <h3 className="font-mono text-xs font-bold uppercase text-[#1d3a28]">
+                  Filter Toko Barang & Pendapatan Per Barang
+                </h3>
+                <select
+                  value={selectedStoreId}
+                  onChange={(e) => setSelectedStoreId(e.target.value)}
+                  className="p-2 bg-[#f4f2eb] border border-stone-300 text-xs font-bold w-full sm:w-auto"
+                >
+                  <option value="all">Semua Toko ({storeOptions.length})</option>
+                  {storeOptions.map(([id, name]) => (
+                    <option key={id} value={id}>{name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-xs font-mono bg-[#f4f2eb] p-3 border border-stone-200">
+                <div><span className="text-[10px] text-stone-500 block">Kotor</span><strong>Rp {filteredStoreGross.toLocaleString("id-ID")}</strong></div>
+                <div><span className="text-[10px] text-stone-500 block">Fee 10%</span><strong className="text-rose-700">Rp {filteredStoreFee.toLocaleString("id-ID")}</strong></div>
+                <div><span className="text-[10px] text-stone-500 block">Bersih Toko</span><strong className="text-[#1d3a28]">Rp {filteredStoreNet.toLocaleString("id-ID")}</strong></div>
+              </div>
+
+              <div className="max-h-64 overflow-y-auto space-y-2 text-xs">
+                {perProductFinance.length === 0 ? (
+                  <p className="font-mono text-stone-500">Belum ada unit barang pada filter ini.</p>
+                ) : (
+                  perProductFinance.map(({ tool, count, gross, netAmount }) => (
+                    <div key={tool.id} className="p-2.5 bg-[#f9f8f3] border border-stone-200 flex justify-between items-center gap-2">
+                      <div className="min-w-0">
+                        <p className="font-bold truncate">{tool.name} {tool.sizeType ? `(${tool.sizeType})` : ""}</p>
+                        <p className="font-mono text-[10px] text-stone-500">{tool.ownerName} • {count} sewa</p>
+                      </div>
+                      <div className="text-right font-mono text-[11px] shrink-0">
+                        <span className="block text-stone-500">Kotor: Rp {gross.toLocaleString("id-ID")}</span>
+                        <strong className="text-[#1d3a28]">Bersih: Rp {netAmount.toLocaleString("id-ID")}</strong>
+                      </div>
+                    </div>
+                  ))
+                )}
               </div>
             </div>
 
-            <div className="bg-white border border-stone-300 p-6 space-y-3">
-              <h3 className="font-mono text-xs font-bold uppercase text-[#1d3a28] border-b border-stone-200 pb-2">
-                Aksi Cepat SuperAdmin
-              </h3>
-              <div className="grid grid-cols-2 gap-3 text-xs font-mono">
-                <button onClick={() => setActiveNav("kyc")} className="p-3 bg-[#f4f2eb] border border-stone-300 hover:bg-stone-200 text-left font-bold cursor-pointer">
-                  Verifikasi Mitra ({pendingMitra.length})
-                </button>
-                <button onClick={() => setActiveNav("catalog")} className="p-3 bg-[#f4f2eb] border border-stone-300 hover:bg-stone-200 text-left font-bold cursor-pointer">
-                  Request Barang ({pendingItemRequests.length})
-                </button>
-                <button onClick={() => setIsAddUserOpen(true)} className="p-3 bg-[#1d3a28] text-white text-left font-bold cursor-pointer">
-                  + Tambah User Langsung
-                </button>
-                <button onClick={() => setActiveNav("disputes")} className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-left font-bold cursor-pointer">
-                  Sengketa Aktif ({activeDisputes.length})
-                </button>
+            {/* Filter Rinci Per Pemandu */}
+            <div className="bg-white border border-stone-300 p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-stone-200 pb-3">
+                <h3 className="font-mono text-xs font-bold uppercase text-[#1d3a28]">
+                  Filter Pemandu Wisata & Pendapatan Bersih
+                </h3>
+                <select
+                  value={selectedGuideId}
+                  onChange={(e) => setSelectedGuideId(e.target.value)}
+                  className="p-2 bg-[#f4f2eb] border border-stone-300 text-xs font-bold w-full sm:w-auto"
+                >
+                  <option value="all">Semua Pemandu ({guideOptions.length})</option>
+                  {guideOptions.map(([id, name]) => (
+                    <option key={id} value={id}>{name}</option>
+                  ))}
+                </select>
               </div>
+
+              <div className="grid grid-cols-3 gap-2 text-xs font-mono bg-[#f4f2eb] p-3 border border-stone-200">
+                <div><span className="text-[10px] text-stone-500 block">Kotor</span><strong>Rp {filteredGuideGross.toLocaleString("id-ID")}</strong></div>
+                <div><span className="text-[10px] text-stone-500 block">Fee 10%</span><strong className="text-rose-700">Rp {filteredGuideFee.toLocaleString("id-ID")}</strong></div>
+                <div><span className="text-[10px] text-stone-500 block">Bersih Pemandu</span><strong className="text-[#1d3a28]">Rp {filteredGuideNet.toLocaleString("id-ID")}</strong></div>
+              </div>
+
+              <div className="max-h-64 overflow-y-auto space-y-2 text-xs">
+                {filteredGuideReqs.length === 0 ? (
+                  <p className="font-mono text-stone-500">Belum ada transaksi pemandu terbayar pada filter ini.</p>
+                ) : (
+                  filteredGuideReqs.map((r) => (
+                    <div key={r.id} className="p-2.5 bg-[#f9f8f3] border border-stone-200 flex justify-between items-center gap-2">
+                      <div>
+                        <p className="font-bold">{r.guideName} → {r.selectedDestination}</p>
+                        <p className="font-mono text-[10px] text-stone-500">{r.tourDate} • Klien: {r.clientName}</p>
+                      </div>
+                      <div className="text-right font-mono text-[11px] shrink-0">
+                        <span className="block text-stone-500">Kotor: Rp {r.price.toLocaleString("id-ID")}</span>
+                        <strong className="text-[#1d3a28]">Bersih: Rp {r.netAmount.toLocaleString("id-ID")}</strong>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Ringkasan Pengguna */}
+          <div className="bg-white border border-stone-300 p-5 flex flex-wrap gap-4 justify-between items-center text-xs font-mono">
+            <span>Total Pengguna: <strong>{registeredUsers.length}</strong> ({customers.length} Wisatawan • {vendors.length} Toko • {guideUsers.length} Pemandu)</span>
+            <div className="flex flex-wrap gap-2">
+              <button onClick={() => setActiveNav("kyc")} className="px-3 py-1.5 bg-[#f4f2eb] border border-stone-300 font-bold cursor-pointer">
+                Antrean KYC ({pendingMitra.length})
+              </button>
+              <button onClick={() => setActiveNav("disputes")} className="px-3 py-1.5 bg-rose-50 border border-rose-200 text-rose-800 font-bold cursor-pointer">
+                Sengketa ({activeDisputes.length}) • Payout ({scheduledPayouts.length})
+              </button>
             </div>
           </div>
         </div>
       )}
 
       {activeNav === "users" && (
-        <div className="bg-white border border-stone-300 p-6 space-y-5">
+        <div className="bg-white border border-stone-300 p-5 sm:p-6 space-y-5">
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-stone-200 pb-4">
             <h2 className="font-mono text-xs font-bold uppercase text-[#1d3a28]">
               Manajemen Pengguna Terdaftar ({filteredUsers.length})
@@ -430,7 +623,7 @@ export default function AdminDashboardPage() {
                           {u.role}
                         </span>
                       </p>
-                      <p className="font-mono text-stone-600">
+                      <p className="font-mono text-stone-600 break-all">
                         {u.email} • NIK: {u.nik || "-"} • Status:{" "}
                         <strong className={u.status === ACCOUNT_STATUS.ACTIVE ? "text-emerald-700" : "text-rose-700"}>
                           {u.status}
@@ -472,7 +665,7 @@ export default function AdminDashboardPage() {
       )}
 
       {activeNav === "kyc" && (
-        <div className="bg-white border border-stone-300 p-6 space-y-4">
+        <div className="bg-white border border-stone-300 p-5 sm:p-6 space-y-4">
           <h2 className="font-mono text-xs font-bold uppercase text-[#1d3a28] border-b border-stone-200 pb-3">
             Verifikasi Mitra Baru & Dokumen KYC ({pendingMitra.length})
           </h2>
@@ -533,7 +726,7 @@ export default function AdminDashboardPage() {
 
       {activeNav === "catalog" && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="bg-white border border-stone-300 p-6 space-y-4">
+          <div className="bg-white border border-stone-300 p-5 sm:p-6 space-y-4">
             <h2 className="font-mono text-xs font-bold uppercase text-[#1d3a28] border-b border-stone-200 pb-2">
               Permintaan Nama Barang Baru dari Penyedia ({pendingItemRequests.length})
             </h2>
@@ -550,7 +743,7 @@ export default function AdminDashboardPage() {
                           Toko: {reqItem.stores?.store_name || "-"} • Kategori: {reqItem.suggested_category}
                         </p>
                         <p className="font-mono text-stone-500">
-                          Standar Ukuran: {SIZE_SCHEMA_LABELS[reqItem.size_schema] || reqItem.size_schema}
+                          Tipe Ukuran: {SIZE_SCHEMA_LABELS[reqItem.size_schema] || reqItem.size_schema}
                         </p>
                       </div>
                       <span className="px-2 py-0.5 bg-stone-200 font-mono text-[10px] font-bold uppercase">
@@ -558,7 +751,7 @@ export default function AdminDashboardPage() {
                       </span>
                     </div>
                     {reqItem.status === ITEM_REQUEST_STATUS.PENDING && (
-                      <div className="flex gap-2 pt-1">
+                      <div className="flex flex-wrap gap-2 pt-1">
                         <button
                           onClick={() => handleResolveItemRequest(reqItem, "APPROVED")}
                           className="px-3 py-1.5 bg-[#1d3a28] text-white font-mono text-[10px] font-bold uppercase cursor-pointer"
@@ -579,7 +772,7 @@ export default function AdminDashboardPage() {
             )}
           </div>
 
-          <div className="bg-white border border-stone-300 p-6 space-y-4">
+          <div className="bg-white border border-stone-300 p-5 sm:p-6 space-y-4">
             <h2 className="font-mono text-xs font-bold uppercase text-[#1d3a28] border-b border-stone-200 pb-2">
               Daftar Standar Nama Barang ({masterItems.length})
             </h2>
@@ -593,7 +786,7 @@ export default function AdminDashboardPage() {
                 onChange={(e) => setMasterName(e.target.value)}
                 className="w-full p-2 bg-white border border-stone-300"
               />
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <select value={masterCat} onChange={(e) => setMasterCat(e.target.value)} className="p-2 bg-white border border-stone-300">
                   <option value="Camping">Camping</option>
                   <option value="Bahari">Bahari</option>
@@ -619,10 +812,10 @@ export default function AdminDashboardPage() {
 
             <div className="max-h-72 overflow-y-auto space-y-1.5 text-xs">
               {masterItems.map((m) => (
-                <div key={m.id} className="p-2.5 bg-[#f4f2eb] border border-stone-200 flex justify-between items-center">
+                <div key={m.id} className="p-2.5 bg-[#f4f2eb] border border-stone-200 flex justify-between items-center gap-2">
                   <span className="font-bold">{m.name}</span>
-                  <span className="font-mono text-[10px] text-stone-600">
-                    {m.default_category} • {m.size_schema}
+                  <span className="font-mono text-[10px] text-stone-600 shrink-0">
+                    {m.default_category}
                   </span>
                 </div>
               ))}
@@ -633,54 +826,275 @@ export default function AdminDashboardPage() {
 
       {activeNav === "disputes" && (
         <div className="space-y-6">
-          <div className="bg-white border border-stone-300 p-6 space-y-4">
+          <div className="bg-white border border-stone-300 p-5 sm:p-6 space-y-4">
             <h3 className="font-bold text-xs font-mono uppercase tracking-wider text-stone-800 border-b border-stone-200 pb-2 flex items-center gap-2">
-              <ShieldAlert className="w-4 h-4 text-rose-600" /> Manajemen Sengketa & Klaim Denda ({disputes.length})
+              <ShieldAlert className="w-4 h-4 text-rose-600" /> Manajemen Sengketa & Bukti Kerusakan ({disputes.length})
             </h3>
             {disputes.length === 0 ? (
               <p className="text-xs text-stone-500 font-mono py-2">Tidak ada laporan sengketa atau klaim kerusakan.</p>
             ) : (
               <div className="space-y-3">
-                {disputes.map((d) => (
-                  <div key={d.id} className="p-4 bg-[#f4f2eb] border border-stone-300 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 text-xs">
-                    <div>
-                      <p className="font-bold text-sm text-stone-900">{d.orderId} — {d.itemName}</p>
-                      <p className="text-stone-600 font-mono">Toko: {d.ownerName} • Penyewa: {d.clientName}</p>
-                      <p className="font-bold text-rose-700 font-mono mt-1">Klaim Denda: Rp {d.claimAmount.toLocaleString("id-ID")} • Status: {d.status}</p>
-                    </div>
-                    {d.status === DISPUTE_STATUS.INVESTIGATING && (
-                      <div className="flex gap-2">
-                        <button onClick={() => resolveDispute(d.id, DISPUTE_STATUS.APPROVED)} className="px-3.5 py-2 bg-[#1d3a28] text-white font-bold uppercase font-mono flex items-center gap-1 cursor-pointer">
-                          <Check className="w-3.5 h-3.5" /> Setujui Klaim
-                        </button>
-                        <button onClick={() => resolveDispute(d.id, DISPUTE_STATUS.REJECTED)} className="px-3.5 py-2 bg-rose-600 text-white font-bold uppercase font-mono flex items-center gap-1 cursor-pointer">
-                          <X className="w-3.5 h-3.5" /> Tolak Klaim
-                        </button>
+                {disputes.map((d) => {
+                  const isOverdueDue =
+                    d.status === DISPUTE_STATUS.APPROVED &&
+                    d.dueDate &&
+                    new Date(d.dueDate) < new Date();
+                  return (
+                    <div key={d.id} className="p-4 bg-[#f4f2eb] border border-stone-300 space-y-3 text-xs">
+                      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                        <div>
+                          <p className="font-bold text-sm text-stone-900">{d.orderId} — {d.itemName}</p>
+                          <p className="text-stone-600 font-mono">Toko: {d.ownerName} • Penyewa: {d.clientName}</p>
+                          {d.damageNotes && <p className="text-stone-700 mt-1">Catatan Toko: <strong>{d.damageNotes}</strong></p>}
+                          {d.adminNotes && <p className="text-[#1d3a28] mt-0.5">Putusan Admin: <strong>{d.adminNotes}</strong></p>}
+                          <p className="font-bold text-rose-700 font-mono mt-1">
+                            Klaim Denda: Rp {d.claimAmount.toLocaleString("id-ID")} •{" "}
+                            {DISPUTE_STATUS_LABEL[d.status] || d.status}
+                            {isOverdueDue ? " (LEWAT JATUH TEMPO)" : ""}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            onClick={() => {
+                              setReviewingDispute(d);
+                              setAdjustedFine(String(d.claimAmount));
+                              setAdminNotes(d.adminNotes || "");
+                            }}
+                            className="px-3.5 py-2 bg-white border border-stone-800 text-stone-900 font-bold uppercase font-mono flex items-center gap-1 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" /> Tinjau Bukti Foto & Putusan
+                          </button>
+
+                          {d.status === DISPUTE_STATUS.APPROVED && (
+                            <>
+                              <button
+                                disabled={isBusy}
+                                onClick={async () => {
+                                  setIsBusy(true);
+                                  const res = await runDisputeAction({ action: "confirm_paid", disputeId: d.id });
+                                  setIsBusy(false);
+                                  alert(res.message);
+                                }}
+                                className="px-3.5 py-2 bg-[#1d3a28] text-white font-bold uppercase font-mono flex items-center gap-1 cursor-pointer"
+                              >
+                                <Check className="w-3.5 h-3.5" /> Tandai Lunas
+                              </button>
+                              <button
+                                disabled={isBusy}
+                                onClick={async () => {
+                                  setIsBusy(true);
+                                  const res = await runDisputeAction({ action: "suspend_default", disputeId: d.id });
+                                  setIsBusy(false);
+                                  alert(res.message);
+                                }}
+                                className="px-3.5 py-2 bg-rose-700 text-white font-bold uppercase font-mono flex items-center gap-1 cursor-pointer"
+                              >
+                                <Ban className="w-3.5 h-3.5" /> Gagal Bayar / Suspend
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </div>
-                    )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white border border-stone-300 p-5 sm:p-6 space-y-4">
+            <h3 className="font-bold text-xs font-mono uppercase tracking-wider text-stone-800 border-b border-stone-200 pb-2 flex items-center gap-2">
+              <DollarSign className="w-4 h-4 text-[#1d3a28]" /> Jadwal Pencairan Dana Mitra ({payouts.length})
+            </h3>
+            {payouts.length === 0 ? (
+              <p className="text-xs text-stone-500 font-mono py-2">
+                Belum ada jadwal pencairan dana. Pencairan otomatis muncul setelah transaksi/tur atau sengketa selesai.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {payouts.map((p) => (
+                  <div key={p.id} className="p-4 bg-[#f4f2eb] border border-stone-300 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 text-xs">
+                    <div>
+                      <p className="font-bold text-sm text-stone-900">
+                        {p.partnerName} ({p.role.toUpperCase()})
+                      </p>
+                      <p className="font-mono text-[#1d3a28] font-bold text-sm">
+                        Rp {p.amount.toLocaleString("id-ID")}
+                      </p>
+                      {p.referenceNote && (
+                        <p className="font-mono text-[11px] text-stone-600">Catatan: {p.referenceNote}</p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                      {p.status !== PAYOUT_STATUS.PAID ? (
+                        <>
+                          <input
+                            type="text"
+                            placeholder="No. Referensi Transfer..."
+                            value={payoutRefInputs[p.id] || ""}
+                            onChange={(e) =>
+                              setPayoutRefInputs((prev) => ({ ...prev, [p.id]: e.target.value }))
+                            }
+                            className="p-2 bg-white border border-stone-300 text-xs flex-1 sm:w-44"
+                          />
+                          <button
+                            disabled={isBusy}
+                            onClick={async () => {
+                              setIsBusy(true);
+                              const res = await runPayoutAction({
+                                action: "mark_paid",
+                                payoutId: p.id,
+                                referenceNote: payoutRefInputs[p.id] || "Transfer selesai",
+                              });
+                              setIsBusy(false);
+                              alert(res.message);
+                            }}
+                            className="px-3.5 py-2 bg-[#1d3a28] text-white font-mono text-[11px] font-bold uppercase flex items-center gap-1 cursor-pointer"
+                          >
+                            <Send className="w-3.5 h-3.5" /> Transfer & Tandai Lunas
+                          </button>
+                          {p.status !== PAYOUT_STATUS.HOLD && (
+                            <button
+                              disabled={isBusy}
+                              onClick={async () => {
+                                setIsBusy(true);
+                                const res = await runPayoutAction({
+                                  action: "hold",
+                                  payoutId: p.id,
+                                  referenceNote: payoutRefInputs[p.id] || "Ditahan Admin",
+                                });
+                                setIsBusy(false);
+                                alert(res.message);
+                              }}
+                              className="px-3 py-2 bg-amber-500 text-stone-950 font-mono text-[11px] font-bold uppercase cursor-pointer"
+                            >
+                              Tahan
+                            </button>
+                          )}
+                        </>
+                      ) : (
+                        <span className="px-3 py-1 bg-emerald-100 text-emerald-800 font-mono text-[10px] font-bold uppercase">
+                          SUDAH DITRANSFER
+                        </span>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
             )}
           </div>
+        </div>
+      )}
 
-          <div className="bg-white border border-stone-300 p-6 space-y-4">
-            <h3 className="font-bold text-xs font-mono uppercase tracking-wider text-stone-800 border-b border-stone-200 pb-2 flex items-center gap-2">
-              <DollarSign className="w-4 h-4 text-[#1d3a28]" /> Jadwal Pencairan Dana Mitra ({payouts.length})
-            </h3>
-            {payouts.length === 0 ? (
-              <p className="text-xs text-stone-500 font-mono py-2">Belum ada jadwal pencairan dana.</p>
-            ) : (
-              <div className="space-y-3">
-                {payouts.map((p) => (
-                  <div key={p.id} className="p-4 bg-[#f4f2eb] border border-stone-300 flex justify-between items-center text-xs">
-                    <div>
-                      <p className="font-bold text-sm text-stone-900">{p.partnerName} ({p.role.toUpperCase()})</p>
-                      <p className="font-mono text-[#1d3a28] font-bold">Rp {p.amount.toLocaleString("id-ID")}</p>
-                    </div>
-                    <span className="px-3 py-1 bg-stone-200 text-stone-800 font-mono text-[10px] font-bold uppercase">{p.status}</span>
+      {/* Modal Tinjau Bukti Foto Sebelum/Sesudah & Putusan Sengketa */}
+      {reviewingDispute && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/80 backdrop-blur-sm">
+          <div className="w-full max-w-2xl bg-[#f4f2eb] border border-stone-800 p-6 space-y-4 max-h-[92vh] overflow-y-auto text-xs">
+            <div className="flex justify-between items-center border-b border-stone-300 pb-3">
+              <h3 className="font-mono text-sm font-extrabold uppercase">
+                Sidang Bukti Sengketa: {reviewingDispute.orderId}
+              </h3>
+              <button onClick={() => setReviewingDispute(null)} className="cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+
+            <div className="bg-white p-3 border border-stone-300 font-mono space-y-1">
+              <p><strong>Barang:</strong> {reviewingDispute.itemName}</p>
+              <p><strong>Toko:</strong> {reviewingDispute.ownerName} • <strong>Penyewa:</strong> {reviewingDispute.clientName}</p>
+              <p><strong>Catatan Kerusakan Toko:</strong> {reviewingDispute.damageNotes || "-"}</p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="bg-white p-3 border border-stone-300">
+                <span className="font-mono text-[10px] font-bold uppercase block mb-2">
+                  Foto Sebelum Dipakai (Check-In)
+                </span>
+                {reviewingDispute.photoBefore ? (
+                  <a href={reviewingDispute.photoBefore} target="_blank" rel="noreferrer">
+                    <img src={reviewingDispute.photoBefore} alt="Foto Sebelum" className="w-full h-48 object-contain bg-stone-100 border" />
+                  </a>
+                ) : (
+                  <div className="h-48 flex items-center justify-center bg-stone-100 text-stone-500 font-mono">
+                    Toko tidak mengunggah foto Check-In
                   </div>
-                ))}
+                )}
+              </div>
+              <div className="bg-white p-3 border border-stone-300">
+                <span className="font-mono text-[10px] font-bold uppercase block mb-2">
+                  Foto Sesudah Kembali (Check-Out)
+                </span>
+                {reviewingDispute.photoAfter ? (
+                  <a href={reviewingDispute.photoAfter} target="_blank" rel="noreferrer">
+                    <img src={reviewingDispute.photoAfter} alt="Foto Sesudah" className="w-full h-48 object-contain bg-stone-100 border" />
+                  </a>
+                ) : (
+                  <div className="h-48 flex items-center justify-center bg-stone-100 text-stone-500 font-mono">
+                    Toko tidak mengunggah foto Check-Out
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {reviewingDispute.status === DISPUTE_STATUS.INVESTIGATING && (
+              <div className="space-y-3 bg-white p-4 border border-stone-300">
+                <div>
+                  <label className="block font-bold mb-1">Nominal Denda Final Keputusan Admin (Rp)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={adjustedFine}
+                    onChange={(e) => setAdjustedFine(e.target.value)}
+                    className="w-full p-2 bg-[#f4f2eb] border border-stone-300 font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1">Putusan / Catatan Resmi Admin</label>
+                  <textarea
+                    rows={2}
+                    placeholder="Jelaskan dasar keputusan berdasarkan bukti foto sebelum & sesudah..."
+                    value={adminNotes}
+                    onChange={(e) => setAdminNotes(e.target.value)}
+                    className="w-full p-2 bg-[#f4f2eb] border border-stone-300"
+                  />
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                  <button
+                    disabled={isBusy}
+                    onClick={async () => {
+                      setIsBusy(true);
+                      const res = await runDisputeAction({
+                        action: "approve_claim",
+                        disputeId: reviewingDispute.id,
+                        adjustedFine: Number(adjustedFine) || 0,
+                        adminNotes,
+                      });
+                      setIsBusy(false);
+                      alert(res.message);
+                      if (res.success) setReviewingDispute(null);
+                    }}
+                    className="flex-1 py-2.5 bg-[#1d3a28] text-white font-mono font-bold uppercase cursor-pointer"
+                  >
+                    Setujui Klaim & Tagih Penyewa
+                  </button>
+                  <button
+                    disabled={isBusy}
+                    onClick={async () => {
+                      setIsBusy(true);
+                      const res = await runDisputeAction({
+                        action: "reject_claim",
+                        disputeId: reviewingDispute.id,
+                        adminNotes,
+                      });
+                      setIsBusy(false);
+                      alert(res.message);
+                      if (res.success) setReviewingDispute(null);
+                    }}
+                    className="flex-1 py-2.5 bg-rose-600 text-white font-mono font-bold uppercase cursor-pointer"
+                  >
+                    Tolak Klaim & Cairkan Sewa Toko
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -698,7 +1112,7 @@ export default function AdminDashboardPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 font-mono bg-white p-4 border border-stone-300">
               <p><strong>Nama:</strong> {selectedUser.name}</p>
               <p><strong>Role:</strong> {selectedUser.role.toUpperCase()}</p>
-              <p><strong>Email:</strong> {selectedUser.email}</p>
+              <p className="break-all"><strong>Email:</strong> {selectedUser.email}</p>
               <p><strong>Status:</strong> {selectedUser.status}</p>
               <p><strong>NIK:</strong> {selectedUser.nik || "-"}</p>
               <p><strong>Telepon:</strong> {selectedUser.phone || "-"}</p>
@@ -734,7 +1148,7 @@ export default function AdminDashboardPage() {
         </div>
       )}
 
-      {/* Modal Tambah User oleh SuperAdmin (Otomatis ACTIVE) */}
+      {/* Modal Tambah User oleh SuperAdmin (Otomatis ACTIVE + Tombol Mata Password) */}
       {isAddUserOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/80 backdrop-blur-sm">
           <div className="w-full max-w-md bg-[#f4f2eb] border border-stone-800 p-6 space-y-4 max-h-[90vh] overflow-y-auto text-xs">
@@ -772,7 +1186,26 @@ export default function AdminDashboardPage() {
                 <div><label className="block font-bold mb-1">Nama Toko</label><input type="text" required value={newStoreName} onChange={(e) => setNewStoreName(e.target.value)} className="w-full p-2 bg-white border border-stone-300" /></div>
               )}
               <div><label className="block font-bold mb-1">Email</label><input type="email" required value={newEmail} onChange={(e) => setNewEmail(e.target.value)} className="w-full p-2 bg-white border border-stone-300" /></div>
-              <div><label className="block font-bold mb-1">Kata Sandi (Min. 6 Karakter)</label><input type="password" required minLength={6} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className="w-full p-2 bg-white border border-stone-300" /></div>
+              <div>
+                <label className="block font-bold mb-1">Kata Sandi (Min. 6 Karakter)</label>
+                <div className="relative">
+                  <input
+                    type={showNewPassword ? "text" : "password"}
+                    required
+                    minLength={6}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    className="w-full pl-2 pr-9 py-2 bg-white border border-stone-300"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPassword((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-500 hover:text-stone-900 cursor-pointer"
+                  >
+                    {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
               <button type="submit" disabled={isCreatingUser} className="w-full py-3 bg-[#1d3a28] text-white font-mono font-bold uppercase cursor-pointer disabled:opacity-50">
                 {isCreatingUser ? "Membuat Akun..." : "Buat Akun & Aktifkan Otomatis"}
               </button>

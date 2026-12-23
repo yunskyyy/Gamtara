@@ -65,7 +65,7 @@ export function ProductDetailView({ tool }: { tool: ToolItem }) {
         </div>
       </div>
 
-      <div className="fixed bottom-6 right-6 z-50 w-96 bg-[#f4f2eb] border border-stone-800 p-5 shadow-[8px_8px_0px_0px_rgba(29,58,40,1)] rounded-sm">
+      <div className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-50 w-[calc(100vw-2rem)] sm:w-96 bg-[#f4f2eb] border border-stone-800 p-4 sm:p-5 shadow-[8px_8px_0px_0px_rgba(29,58,40,1)] rounded-sm">
         <h4 className="font-mono text-xs font-bold uppercase tracking-widest border-b border-stone-800 pb-2 mb-3 flex items-center gap-2">
           <ShoppingBag className="w-4 h-4" /> Struk Sewa Temporer
         </h4>

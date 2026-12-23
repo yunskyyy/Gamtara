@@ -66,8 +66,9 @@ export function MediaPreviewModal({ data, onClose }: ModalProps) {
   };
 
   return (
-    <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/90 backdrop-blur-sm">
+    <>
+      <AnimatePresence>
+        <div key="media-preview-backdrop" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/90 backdrop-blur-sm">
         <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 20 }} className="relative w-full max-w-4xl bg-[#f4f2eb] text-stone-900 shadow-2xl flex flex-col sm:flex-row overflow-hidden border border-stone-300 rounded-sm">
           <button onClick={onClose} className="absolute top-4 right-4 z-20 flex items-center gap-1 text-stone-500 hover:text-stone-900 transition-colors cursor-pointer font-mono text-[10px] font-bold tracking-widest uppercase">
             TUTUP <X className="w-4 h-4" />
@@ -107,9 +108,10 @@ export function MediaPreviewModal({ data, onClose }: ModalProps) {
             )}
           </div>
         </motion.div>
-      </div>
+        </div>
+      </AnimatePresence>
       <AuthPromptModal isOpen={isPromptOpen} onClose={() => setIsPromptOpen(false)} onOpenAuth={() => setIsAuthOpen(true)} actionText="menyewa peralatan outdoor" />
       <AuthModal isOpen={isAuthOpen} onClose={() => setIsAuthOpen(false)} />
-    </AnimatePresence>
+    </>
   );
 }

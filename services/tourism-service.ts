@@ -5,6 +5,7 @@ import {
 } from "@/lib/utils/geo-utils";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { ACCOUNT_STATUS } from "@/lib/constants/domain";
+import { isRequestExpired } from "@/lib/utils/schedule-utils";
 import type { SizeSchemaType } from "@/lib/constants/sizes";
 
 interface ProductUnitRow {
@@ -22,6 +23,12 @@ interface ProductStoreRow {
   owner_id?: string | null;
 }
 
+interface BookingCalendarItemRow {
+  start_date: string;
+  end_date: string;
+  bookings?: { status?: string | null } | null;
+}
+
 interface ProductDbRow {
   id: string;
   master_item_id?: string | null;
@@ -35,6 +42,12 @@ interface ProductDbRow {
   img_url?: string | null;
   stores?: ProductStoreRow | null;
   product_units?: ProductUnitRow[] | null;
+  booking_items?: BookingCalendarItemRow[] | null;
+}
+
+export interface SpotRateEntry {
+  spot: string;
+  price: number;
 }
 
 interface GuideProfileDbRow {
@@ -42,7 +55,11 @@ interface GuideProfileDbRow {
   profile_id: string;
   description?: string | null;
   languages?: string | null;
+  experience_years?: number | null;
+  certification?: string | null;
   specialty_spots?: string[] | null;
+  spot_rates?: SpotRateEntry[] | null;
+  blocked_dates?: string[] | null;
   rate_per_day?: number | string | null;
   availability_status?: string | null;
   rating?: number | string | null;
@@ -90,6 +107,14 @@ export interface ComboPackageRecord {
   comboPrice: number;
 }
 
+const ACTIVE_CALENDAR_STATUSES = new Set([
+  "PENDING_APPROVAL",
+  "APPROVED_UNPAID",
+  "PAID",
+  "IN_USE",
+  "OVERDUE",
+]);
+
 export async function fetchRealTools(userLat?: number, userLng?: number) {
   const supabase = getSupabaseBrowserClient();
   if (!supabase) return [];
@@ -97,7 +122,7 @@ export async function fetchRealTools(userLat?: number, userLng?: number) {
   const { data, error } = await supabase
     .from("products")
     .select(
-      "*, stores(id, store_name, location, lat, lng, owner_id), product_units(id, status, rent_count)"
+      "*, stores(id, store_name, location, lat, lng, owner_id), product_units(id, status, rent_count), booking_items(start_date, end_date, bookings!booking_id(status))"
     )
     .neq("is_active", false);
 
@@ -114,6 +139,21 @@ export async function fetchRealTools(userLat?: number, userLng?: number) {
     const availableCount = units.filter((u) => u.status === "AVAILABLE").length;
     const totalRentCount = units.reduce((sum, u) => sum + (u.rent_count ?? 0), 0);
     const storeLocation = t.stores?.location || "Ternate";
+
+    const activeSchedule = (t.booking_items ?? [])
+      .filter((bi) => {
+        const st = bi.bookings?.status || "";
+        return ACTIVE_CALENDAR_STATUSES.has(st) && !isRequestExpired(bi.end_date, st);
+      })
+      .map((bi) => ({
+        startDate: bi.start_date,
+        endDate: bi.end_date,
+        status: bi.bookings?.status || "PENDING_APPROVAL",
+      }));
+
+    const pendingRequestCount = activeSchedule.filter(
+      (s) => s.status === "PENDING_APPROVAL"
+    ).length;
 
     return {
       id: t.id,
@@ -139,6 +179,8 @@ export async function fetchRealTools(userLat?: number, userLng?: number) {
         t.img_url ||
         "https://images.unsplash.com/photo-1504280390367-361c6d9f38f4?w=800&auto=format&fit=crop",
       profileId: t.stores?.owner_id ?? undefined,
+      activeSchedule,
+      pendingRequestCount,
     };
   });
 }
@@ -157,32 +199,50 @@ export async function fetchRealGuides() {
 
   return (data as GuideProfileDbRow[])
     .filter((g) => g.profile?.status === ACCOUNT_STATUS.ACTIVE)
-    .map((g) => ({
-      id: g.id,
-      profileId: g.profile_id,
-      name: g.profile?.full_name || "Pemandu Lokal",
-      desc: g.description || "Pemandu wisata lokal Ternate.",
-      lang: g.languages || "Bahasa Indonesia",
-      origin: g.profile?.origin || "Ternate",
-      address: g.profile?.address || "Ternate",
-      gender: (g.profile?.gender === "Perempuan" ? "Perempuan" : "Laki-laki") as
-        | "Laki-laki"
-        | "Perempuan",
-      specialtySpots:
-        Array.isArray(g.specialty_spots) && g.specialty_spots.length > 0
+    .map((g) => {
+      const spotRates: SpotRateEntry[] = Array.isArray(g.spot_rates)
+        ? g.spot_rates.filter((sr) => sr && sr.spot && Number(sr.price) > 0)
+        : [];
+      const fallbackRate = Number(g.rate_per_day ?? 0);
+      const minPrice =
+        spotRates.length > 0
+          ? Math.min(...spotRates.map((sr) => Number(sr.price)))
+          : fallbackRate;
+      const derivedSpots =
+        spotRates.length > 0
+          ? spotRates.map((sr) => sr.spot)
+          : Array.isArray(g.specialty_spots) && g.specialty_spots.length > 0
           ? g.specialty_spots
-          : ["Pantai Sulamadaha"],
-      status: (g.availability_status === "busy" ? "busy" : "available") as
-        | "available"
-        | "busy",
-      price: Number(g.rate_per_day ?? 0),
-      rating: Number(g.rating) || 4.9,
-      completedTours: g.completed_tours ?? 0,
-      avatar:
-        g.profile?.avatar_url ||
-        g.profile?.selfie_url ||
-        "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=400&auto=format&fit=crop",
-    }));
+          : [];
+
+      return {
+        id: g.id,
+        profileId: g.profile_id,
+        name: g.profile?.full_name || "Pemandu Lokal",
+        desc: g.description || "Pemandu wisata lokal Ternate.",
+        lang: g.languages || "Bahasa Indonesia",
+        experienceYears: Number(g.experience_years || 0),
+        certification: g.certification || "",
+        origin: g.profile?.origin || "Ternate",
+        address: g.profile?.address || "Ternate",
+        gender: (g.profile?.gender === "Perempuan" ? "Perempuan" : "Laki-laki") as
+          | "Laki-laki"
+          | "Perempuan",
+        specialtySpots: derivedSpots,
+        spotRates,
+        blockedDates: Array.isArray(g.blocked_dates) ? g.blocked_dates : [],
+        status: (g.availability_status === "busy" ? "busy" : "available") as
+          | "available"
+          | "busy",
+        price: minPrice,
+        rating: Number(g.rating) || 4.9,
+        completedTours: g.completed_tours ?? 0,
+        avatar:
+          g.profile?.avatar_url ||
+          g.profile?.selfie_url ||
+          "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=400&auto=format&fit=crop",
+      };
+    });
 }
 
 export async function fetchMasterItems(): Promise<MasterItemRecord[]> {
@@ -335,7 +395,6 @@ export async function addNewTool(
     return { success: false, message: insertError?.message || "Gagal menambah produk." };
   }
 
-  // Aturan baru: 1 barang = 1 unit fisik dengan foto & kondisinya masing-masing
   const { error: unitsError } = await supabase.from("product_units").insert([
     {
       product_id: insertedProduct.id,
@@ -397,7 +456,6 @@ export async function deleteTool(productId: string) {
   const supabase = getSupabaseBrowserClient();
   if (!supabase) return { success: false, message: "Koneksi Supabase belum diatur." };
 
-  // Nonaktifkan produk & unit agar riwayat booking tetap aman secara referensial
   const { error } = await supabase
     .from("products")
     .update({ is_active: false })

@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import * as React from "react";
 import { motion, AnimatePresence } from "framer-motion";
@@ -16,7 +16,7 @@ export function AuthPromptModal({ isOpen, onClose, onOpenAuth, actionText = "mem
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/80 backdrop-blur-sm">
+      <div key="auth-prompt-backdrop" className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/80 backdrop-blur-sm">
         <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }} className="relative w-full max-w-sm bg-[#f4f2eb] text-stone-900 border border-stone-300 rounded-none p-6 shadow-2xl text-center font-sans">
           <button onClick={onClose} className="absolute top-4 right-4 p-1.5 rounded-none bg-stone-200 text-stone-700 hover:bg-stone-300 transition-colors cursor-pointer">
             <X className="w-4 h-4" />
