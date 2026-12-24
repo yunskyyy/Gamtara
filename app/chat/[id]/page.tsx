@@ -27,6 +27,8 @@ import {
   type ChatMessageType,
 } from "@/lib/constants/domain";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import { getCurrentPositionWithFallback } from "@/lib/utils/geo-utils";
+import { useFeedback } from "@/lib/context/feedback-context";
 
 interface ChatMessageRow {
   id: string;
@@ -81,7 +83,9 @@ export default function ChatRoomPage() {
   const [guideDetails, setGuideDetails] = React.useState<GuideOrderDetail | null>(null);
   const [isLoadingRoom, setIsLoadingRoom] = React.useState(true);
   const [isSending, setIsSending] = React.useState(false);
+  const [isLocating, setIsLocating] = React.useState(false);
   const [sendError, setSendError] = React.useState<string | null>(null);
+  const { notify } = useFeedback();
   const messagesEndRef = React.useRef<HTMLDivElement>(null);
 
   const supabase = React.useMemo(() => getSupabaseBrowserClient(), []);
@@ -304,20 +308,21 @@ export default function ChatRoomPage() {
     await sendMessagePayload("Mengirim foto koordinasi", CHAT_MESSAGE_TYPE.IMAGE, url);
   };
 
-  const handleShareLocation = () => {
-    if (!navigator.geolocation || isChatLocked) {
-      setSendError("Browser tidak mendukung akses lokasi.");
+  const handleShareLocation = async () => {
+    if (isChatLocked || isLocating) return;
+    setSendError(null);
+    setIsLocating(true);
+    const geo = await getCurrentPositionWithFallback();
+    setIsLocating(false);
+
+    if (!geo.ok) {
+      setSendError(geo.message);
+      notify(geo.message, "error");
       return;
     }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const mapsUrl = `https://www.google.com/maps?q=${pos.coords.latitude},${pos.coords.longitude}`;
-        void sendMessagePayload("Lokasi saya saat ini", CHAT_MESSAGE_TYPE.LOCATION, mapsUrl);
-      },
-      () => {
-        setSendError("Izin lokasi ditolak. Aktifkan GPS untuk berbagi lokasi.");
-      }
-    );
+
+    const mapsUrl = `https://www.google.com/maps?q=${geo.lat},${geo.lng}`;
+    await sendMessagePayload("Lokasi saya saat ini", CHAT_MESSAGE_TYPE.LOCATION, mapsUrl);
   };
 
   const formatTime = (isoString?: string) => {
@@ -447,11 +452,12 @@ export default function ChatRoomPage() {
                 </label>
                 <button
                   type="button"
-                  onClick={handleShareLocation}
-                  className="p-2.5 bg-[#f4f2eb] border border-stone-300 hover:bg-stone-200 rounded-md cursor-pointer"
-                  title="Bagikan Lokasi GPS"
+                  disabled={isLocating}
+                  onClick={() => void handleShareLocation()}
+                  className="p-2.5 bg-[#f4f2eb] border border-stone-300 hover:bg-stone-200 rounded-md cursor-pointer disabled:opacity-50"
+                  title={isLocating ? "Mendeteksi GPS..." : "Bagikan Lokasi GPS"}
                 >
-                  <MapPin className="w-4 h-4 text-[#1d3a28]" />
+                  <MapPin className={`w-4 h-4 text-[#1d3a28] ${isLocating ? "animate-pulse" : ""}`} />
                 </button>
               </>
             )}

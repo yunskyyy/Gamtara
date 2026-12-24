@@ -11,7 +11,6 @@ import {
   RefreshCw,
   UserPlus,
   Eye,
-  EyeOff,
   Check,
   X,
   ShieldX,
@@ -21,6 +20,7 @@ import {
   ClipboardList,
 } from "lucide-react";
 import { useAuth, type UserProfile } from "@/lib/context/auth-context";
+import { useFeedback } from "@/lib/context/feedback-context";
 import {
   useBooking,
   type DisputeItem,
@@ -92,6 +92,7 @@ export default function AdminDashboardPage() {
     refreshBookings,
   } = useBooking();
   const { masterItems, tools, guides, refreshData } = useTourism();
+  const { notify, confirmDialog } = useFeedback();
 
   const supabase = React.useMemo(() => getSupabaseBrowserClient(), []);
 
@@ -112,12 +113,10 @@ export default function AdminDashboardPage() {
   const [isRefreshing, setIsRefreshing] = React.useState(false);
   const [isBusy, setIsBusy] = React.useState(false);
 
-  // Add User Modal (SuperAdmin creates user directly as ACTIVE)
+  // Add User Modal (SuperAdmin invites user as ACTIVE, user sets first password via /set-password)
   const [isAddUserOpen, setIsAddUserOpen] = React.useState(false);
   const [newName, setNewName] = React.useState("");
   const [newEmail, setNewEmail] = React.useState("");
-  const [newPassword, setNewPassword] = React.useState("");
-  const [showNewPassword, setShowNewPassword] = React.useState(false);
   const [newNik, setNewNik] = React.useState("");
   const [newPhone, setNewPhone] = React.useState("");
   const [newOrigin, setNewOrigin] = React.useState("Ternate");
@@ -365,7 +364,7 @@ export default function AdminDashboardPage() {
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (newNik && !/^\d{16}$/.test(newNik)) {
-      alert("NIK harus tepat 16 digit angka (tanpa huruf/simbol).");
+      notify("NIK harus tepat 16 digit angka (tanpa huruf/simbol).", "error");
       return;
     }
     setIsCreatingUser(true);
@@ -376,7 +375,6 @@ export default function AdminDashboardPage() {
         body: JSON.stringify({
           name: newName,
           email: newEmail,
-          password: newPassword,
           nik: newNik,
           phone: newPhone,
           origin: newOrigin,
@@ -386,24 +384,26 @@ export default function AdminDashboardPage() {
           storeName: newStoreName,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        alert(data.message || "Gagal menambah user.");
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        notify(
+          data?.message || `Gagal mengundang user (HTTP ${res.status}).`,
+          "error"
+        );
         setIsCreatingUser(false);
         return;
       }
-      alert(data.message);
+      notify(data.message, "success");
       setIsAddUserOpen(false);
       setNewName("");
       setNewEmail("");
-      setNewPassword("");
       setNewNik("");
       setNewPhone("");
       setNewAddress("");
       setNewStoreName("");
       await refreshUsers();
     } catch {
-      alert("Gagal menghubungi server admin.");
+      notify("Gagal menghubungi server admin. Periksa koneksi jaringan Anda.", "error");
     } finally {
       setIsCreatingUser(false);
     }
@@ -421,9 +421,10 @@ export default function AdminDashboardPage() {
       },
     ]);
     if (error) {
-      alert("Gagal menambah master barang: " + error.message);
+      notify("Gagal menambah master barang: " + error.message, "error");
       return;
     }
+    notify(`Master barang "${masterName.trim()}" berhasil ditambahkan.`, "success");
     setMasterName("");
     await refreshData();
   };
@@ -1140,21 +1141,29 @@ export default function AdminDashboardPage() {
                                   setIsBusy(true);
                                   const res = await runDisputeAction({ action: "confirm_paid", disputeId: d.id });
                                   setIsBusy(false);
-                                  alert(res.message);
+                                  notify(res.message || "Status sengketa diperbarui.", res.success ? "success" : "error");
                                 }}
-                                className="px-3.5 py-2 bg-[#1d3a28] text-white font-bold uppercase font-mono flex items-center gap-1 cursor-pointer"
+                                className="px-3.5 py-2 rounded-lg bg-[#1d3a28] text-white font-semibold uppercase font-mono flex items-center gap-1 cursor-pointer"
                               >
                                 <Check className="w-3.5 h-3.5" /> Tandai Lunas
                               </button>
                               <button
                                 disabled={isBusy}
                                 onClick={async () => {
+                                  const ok = await confirmDialog({
+                                    title: "Suspend Akun Gagal Bayar",
+                                    message: `Tandai gagal bayar dan tangguhkan akun ${d.clientName} untuk sengketa ${d.orderId}?`,
+                                    confirmLabel: "Ya, Suspend Akun",
+                                    cancelLabel: "Batal",
+                                    destructive: true,
+                                  });
+                                  if (!ok) return;
                                   setIsBusy(true);
                                   const res = await runDisputeAction({ action: "suspend_default", disputeId: d.id });
                                   setIsBusy(false);
-                                  alert(res.message);
+                                  notify(res.message || "Akun berhasil ditangguhkan.", res.success ? "success" : "error");
                                 }}
-                                className="px-3.5 py-2 bg-rose-700 text-white font-bold uppercase font-mono flex items-center gap-1 cursor-pointer"
+                                className="px-3.5 py-2 rounded-lg bg-rose-700 text-white font-semibold uppercase font-mono flex items-center gap-1 cursor-pointer"
                               >
                                 <Ban className="w-3.5 h-3.5" /> Gagal Bayar / Suspend
                               </button>
@@ -1215,9 +1224,9 @@ export default function AdminDashboardPage() {
                                 referenceNote: payoutRefInputs[p.id] || "Transfer selesai",
                               });
                               setIsBusy(false);
-                              alert(res.message);
+                              notify(res.message || "Payout ditandai lunas.", res.success ? "success" : "error");
                             }}
-                            className="px-3.5 py-2 bg-[#1d3a28] text-white font-mono text-[11px] font-bold uppercase flex items-center gap-1 cursor-pointer"
+                            className="px-3.5 py-2 rounded-lg bg-[#1d3a28] text-white font-mono text-[11px] font-bold uppercase flex items-center gap-1 cursor-pointer"
                           >
                             <Send className="w-3.5 h-3.5" /> Transfer & Tandai Lunas
                           </button>
@@ -1232,9 +1241,9 @@ export default function AdminDashboardPage() {
                                   referenceNote: payoutRefInputs[p.id] || "Ditahan Admin",
                                 });
                                 setIsBusy(false);
-                                alert(res.message);
+                                notify(res.message || "Payout ditahan.", res.success ? "success" : "error");
                               }}
-                              className="px-3 py-2 bg-amber-500 text-stone-950 font-mono text-[11px] font-bold uppercase cursor-pointer"
+                              className="px-3 py-2 rounded-lg bg-amber-500 text-stone-950 font-mono text-[11px] font-bold uppercase cursor-pointer"
                             >
                               Tahan
                             </button>
@@ -1336,10 +1345,10 @@ export default function AdminDashboardPage() {
                         adminNotes,
                       });
                       setIsBusy(false);
-                      alert(res.message);
+                      notify(res.message || "Klaim sengketa disetujui.", res.success ? "success" : "error");
                       if (res.success) setReviewingDispute(null);
                     }}
-                    className="flex-1 py-2.5 bg-[#1d3a28] text-white font-mono font-bold uppercase cursor-pointer"
+                    className="flex-1 py-2.5 rounded-lg bg-[#1d3a28] text-white font-mono font-bold uppercase cursor-pointer"
                   >
                     Setujui Klaim & Tagih Penyewa
                   </button>
@@ -1353,10 +1362,10 @@ export default function AdminDashboardPage() {
                         adminNotes,
                       });
                       setIsBusy(false);
-                      alert(res.message);
+                      notify(res.message || "Klaim sengketa ditolak.", res.success ? "success" : "error");
                       if (res.success) setReviewingDispute(null);
                     }}
-                    className="flex-1 py-2.5 bg-rose-600 text-white font-mono font-bold uppercase cursor-pointer"
+                    className="flex-1 py-2.5 rounded-lg bg-rose-600 text-white font-mono font-bold uppercase cursor-pointer"
                   >
                     Tolak Klaim & Cairkan Sewa Toko
                   </button>
@@ -1434,7 +1443,9 @@ export default function AdminDashboardPage() {
             <div className="bg-white p-4 border border-stone-300 space-y-1.5">
               <p className="font-mono text-[10px] font-bold uppercase text-stone-500">Kuesioner Peminjam</p>
               <p>Tujuan: <strong>{selectedAuditOrder.questionnaire?.destination || "-"}</strong></p>
-              <p>Peserta Rombongan: <strong>{selectedAuditOrder.questionnaire?.participants || "-"}</strong> (metadata kelayakan)</p>
+              {selectedAuditOrder.questionnaire?.participants && (
+                <p>Peserta Rombongan: <strong>{selectedAuditOrder.questionnaire.participants}</strong></p>
+              )}
               <p>Pengalaman: {selectedAuditOrder.questionnaire?.experience || "-"}</p>
               {selectedAuditOrder.questionnaire?.notes && <p>Catatan: {selectedAuditOrder.questionnaire.notes}</p>}
             </div>
@@ -1515,29 +1526,12 @@ export default function AdminDashboardPage() {
               {newRole === USER_ROLE.VENDOR && (
                 <div><label className="block font-bold mb-1">Nama Toko</label><input type="text" required value={newStoreName} onChange={(e) => setNewStoreName(e.target.value)} className="w-full min-h-[42px] p-2 bg-white border border-stone-300" /></div>
               )}
-              <div><label className="block font-bold mb-1">Email</label><input type="email" required value={newEmail} onChange={(e) => setNewEmail(e.target.value)} className="w-full min-h-[42px] p-2 bg-white border border-stone-300" /></div>
-              <div>
-                <label className="block font-bold mb-1">Kata Sandi (Min. 6 Karakter)</label>
-                <div className="relative">
-                  <input
-                    type={showNewPassword ? "text" : "password"}
-                    required
-                    minLength={6}
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    className="w-full min-h-[42px] pl-2 pr-10 py-2 bg-white border border-stone-300"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowNewPassword((v) => !v)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-500 hover:text-stone-900 cursor-pointer p-1"
-                  >
-                    {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
+              <div><label className="block font-bold mb-1">Email (Undangan Aktivasi)</label><input type="email" required value={newEmail} onChange={(e) => setNewEmail(e.target.value)} placeholder="nama@email.com" className="w-full min-h-[42px] p-2 bg-white border border-stone-300 rounded-lg" /></div>
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-[11px] text-[#1d3a28] leading-relaxed">
+                Kata sandi tidak dibuat oleh SuperAdmin. Sistem akan mengirim email undangan resmi agar user menyetel kata sandi pertama kali secara aman di halaman <strong>/set-password</strong>.
               </div>
-              <button type="submit" disabled={isCreatingUser} className="w-full min-h-[44px] py-3 bg-[#1d3a28] text-white font-mono font-bold uppercase cursor-pointer disabled:opacity-50">
-                {isCreatingUser ? "Membuat Akun..." : "Buat Akun & Aktifkan Otomatis"}
+              <button type="submit" disabled={isCreatingUser} className="w-full min-h-[44px] py-3 rounded-lg bg-[#1d3a28] hover:bg-[#152a1b] text-white font-semibold uppercase cursor-pointer transition-colors disabled:opacity-50">
+                {isCreatingUser ? "Mengirim Undangan..." : "Kirim Undangan & Aktifkan Akun"}
               </button>
             </form>
           </div>

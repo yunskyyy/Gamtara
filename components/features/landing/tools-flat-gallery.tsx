@@ -6,6 +6,7 @@ import { Playfair_Display } from "next/font/google";
 import { useTourism, ToolItem } from "@/lib/context/tourism-context";
 import { useBooking } from "@/lib/context/booking-context";
 import { useAuth } from "@/lib/context/auth-context";
+import { useFeedback } from "@/lib/context/feedback-context";
 import { AuthPromptModal } from "@/components/ui/auth-prompt-modal";
 import { AuthModal } from "@/components/features/auth/auth-modal";
 import { USER_ROLE } from "@/lib/constants/domain";
@@ -14,6 +15,7 @@ const playfair = Playfair_Display({ subsets: ["latin"], weight: ["900"], style: 
 
 export function ToolsFlatGallery() {
   const { user } = useAuth();
+  const { notify } = useFeedback();
   const { tools, isLoading } = useTourism();
   const { selectedTools, toggleTool } = useBooking();
   const [isPromptOpen, setIsPromptOpen] = React.useState(false);
@@ -25,11 +27,11 @@ export function ToolsFlatGallery() {
       return;
     }
     if (user.role !== USER_ROLE.CUSTOMER) {
-      alert("Hanya akun Wisatawan yang dapat menyewa alat.");
+      notify("Hanya akun Wisatawan yang dapat menyewa alat.", "info");
       return;
     }
     if (tool.stock <= 0) {
-      alert("Stok alat ini sedang kosong.");
+      notify("Stok alat ini sedang kosong.", "error");
       return;
     }
     toggleTool({ id: tool.id, name: tool.name, price: tool.price, ownerName: tool.ownerName, img: tool.img, vendorId: tool.vendorId, lat: tool.lat, lng: tool.lng });

@@ -3,6 +3,7 @@ import * as React from "react";
 import { ArrowLeft, MapPin, ShoppingBag, ArrowRight, Check } from "lucide-react";
 import { useBooking } from "@/lib/context/booking-context";
 import { useAuth } from "@/lib/context/auth-context";
+import { useFeedback } from "@/lib/context/feedback-context";
 import { ToolItem } from "@/lib/context/tourism-context";
 import { AuthPromptModal } from "@/components/ui/auth-prompt-modal";
 import { AuthModal } from "@/components/features/auth/auth-modal";
@@ -12,6 +13,7 @@ import { useRouter } from "next/navigation";
 export function ProductDetailView({ tool }: { tool: ToolItem }) {
   const router = useRouter();
   const { user } = useAuth();
+  const { notify } = useFeedback();
   const { selectedTools, toggleTool } = useBooking();
   const [isPromptOpen, setIsPromptOpen] = React.useState(false);
   const [isAuthOpen, setIsAuthOpen] = React.useState(false);
@@ -20,7 +22,7 @@ export function ProductDetailView({ tool }: { tool: ToolItem }) {
   const handleToggle = () => {
     if (!user) { setIsPromptOpen(true); return; }
     if (user.role !== USER_ROLE.CUSTOMER) {
-      alert("Hanya akun Wisatawan yang dapat menyewa peralatan.");
+      notify("Hanya akun Wisatawan yang dapat menyewa peralatan.", "info");
       return;
     }
     toggleTool(tool);

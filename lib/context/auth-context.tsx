@@ -157,6 +157,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setIsLoaded(true);
     };
     checkSession();
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange(async (event, session) => {
+      if (event === "SIGNED_OUT") {
+        setUser(null);
+        return;
+      }
+      if (
+        (event === "SIGNED_IN" || event === "USER_UPDATED") &&
+        session?.user
+      ) {
+        const profile = await fetchProfile(
+          session.user.id,
+          session.user.email || ""
+        );
+        if (profile?.role === USER_ROLE.ADMIN) await fetchAllUsers();
+      }
+    });
+
+    return () => {
+      subscription.unsubscribe();
+    };
   }, [supabase, fetchProfile, fetchAllUsers]);
 
   const login = async (email: string, pass: string) => {

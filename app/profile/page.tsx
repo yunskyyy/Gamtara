@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { Navbar } from "@/components/features/landing/navbar";
 import { useAuth } from "@/lib/context/auth-context";
 import { useBooking } from "@/lib/context/booking-context";
+import { useFeedback } from "@/lib/context/feedback-context";
 import {
   User,
   Phone,
@@ -41,6 +42,7 @@ import { getDaysOverdue, toLocalIsoDate } from "@/lib/utils/schedule-utils";
 export default function ProfilePage() {
   const router = useRouter();
   const { user, isLoaded, updateAvatar, logout } = useAuth();
+  const { notify } = useFeedback();
   const {
     storeOrders,
     guideRequests,
@@ -121,7 +123,7 @@ export default function ProfilePage() {
     const filePath = `avatars/${user.id}-${Date.now()}.${fileExt}`;
     const { error: uploadError } = await supabase.storage.from("gamtara-storage").upload(filePath, file);
     if (uploadError) {
-      alert("Gagal mengunggah foto: " + uploadError.message);
+      notify("Gagal mengunggah foto: " + uploadError.message, "error");
       setIsUploading(false);
       return;
     }
@@ -537,7 +539,7 @@ export default function ProfilePage() {
                     newEndDate,
                   });
                   setIsSubmitting(false);
-                  alert(res.message);
+                  notify(res.message || "Jadwal baru diajukan.", res.success ? "success" : "error");
                   if (res.success) setRescheduleBookingId(null);
                 }}
                 className="w-full py-2.5 bg-[#1d3a28] text-white font-mono font-bold uppercase cursor-pointer disabled:opacity-50"
@@ -570,7 +572,7 @@ export default function ProfilePage() {
                     tourDate: newGuideDate,
                   });
                   setIsSubmitting(false);
-                  alert(res.message);
+                  notify(res.message || "Tanggal baru diajukan.", res.success ? "success" : "error");
                   if (res.success) setRescheduleGuideId(null);
                 }}
                 className="w-full py-2.5 bg-[#1d3a28] text-white font-mono font-bold uppercase cursor-pointer disabled:opacity-50"
@@ -598,7 +600,7 @@ export default function ProfilePage() {
                   setIsSubmitting(true);
                   const res = await runBookingAction({ action: "pay", bookingId: payingBookingId });
                   setIsSubmitting(false);
-                  alert(res.message);
+                  notify(res.message || "Pembayaran berhasil diproses.", res.success ? "success" : "error");
                   if (res.success) setPayingBookingId(null);
                 }}
                 className="w-full py-3 bg-[#1d3a28] hover:bg-[#152a1b] text-white rounded-sm font-mono text-xs uppercase font-bold tracking-wider cursor-pointer shadow-md disabled:opacity-50"
@@ -626,7 +628,7 @@ export default function ProfilePage() {
                   setIsSubmitting(true);
                   const res = await runGuideAction({ action: "pay", requestId: payingGuideReqId });
                   setIsSubmitting(false);
-                  alert(res.message);
+                  notify(res.message || "Pembayaran pemandu berhasil diproses.", res.success ? "success" : "error");
                   if (res.success) setPayingGuideReqId(null);
                 }}
                 className="w-full py-3 bg-[#1d3a28] hover:bg-[#152a1b] text-white rounded-sm font-mono text-xs uppercase font-bold tracking-wider cursor-pointer shadow-md disabled:opacity-50"
@@ -654,7 +656,7 @@ export default function ProfilePage() {
                   setIsSubmitting(true);
                   const res = await runDisputeAction({ action: "pay_fine", disputeId: payingDisputeId });
                   setIsSubmitting(false);
-                  alert(res.message);
+                  notify(res.message || "Tagihan denda berhasil dilunasi.", res.success ? "success" : "error");
                   if (res.success) setPayingDisputeId(null);
                 }}
                 className="w-full py-3 bg-rose-700 hover:bg-rose-800 text-white rounded-sm font-mono text-xs uppercase font-bold tracking-wider cursor-pointer shadow-md disabled:opacity-50"

@@ -5,6 +5,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { X, ShieldCheck, MapPin, Check, Send } from "lucide-react";
 import { useBooking } from "@/lib/context/booking-context";
 import { useAuth } from "@/lib/context/auth-context";
+import { useFeedback } from "@/lib/context/feedback-context";
 import {
   type DestinationData,
   type ToolItem,
@@ -28,6 +29,7 @@ interface ModalProps {
 
 export function DestinationDetailModal({ destination, onClose }: ModalProps) {
   const { user } = useAuth();
+  const { notify } = useFeedback();
   const { selectedTools, guideRequests, toggleTool, createGuideRequest } = useBooking();
   const [isPromptOpen, setIsPromptOpen] = React.useState(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = React.useState(false);
@@ -42,11 +44,11 @@ export function DestinationDetailModal({ destination, onClose }: ModalProps) {
       return;
     }
     if (!isCustomer) {
-      alert("Hanya wisatawan (Penyewa) yang dapat menyewa alat.");
+      notify("Hanya wisatawan (Penyewa) yang dapat menyewa alat.", "info");
       return;
     }
     if (tool.stock <= 0) {
-      alert("Alat ini sedang tidak tersedia.");
+      notify("Alat ini sedang tidak tersedia.", "error");
       return;
     }
     toggleTool({
@@ -67,7 +69,7 @@ export function DestinationDetailModal({ destination, onClose }: ModalProps) {
       return;
     }
     if (!isCustomer) {
-      alert("Hanya wisatawan (Klien) yang dapat meminta pemandu.");
+      notify("Hanya wisatawan (Klien) yang dapat meminta pemandu.", "info");
       return;
     }
     const spotPrice =
@@ -79,10 +81,10 @@ export function DestinationDetailModal({ destination, onClose }: ModalProps) {
       toLocalIsoDate()
     );
     if (!res.success) {
-      alert(res.message || "Gagal mengirim permintaan pemandu.");
+      notify(res.message || "Gagal mengirim permintaan pemandu.", "error");
       return;
     }
-    alert(`Permintaan dampingan ke ${guide.name} berhasil dikirim! Pantau status di Profil & Tiket.`);
+    notify(`Permintaan dampingan ke ${guide.name} berhasil dikirim! Pantau status di Profil & Tiket.`, "success");
   };
 
   return (

@@ -10,6 +10,7 @@ import { useTourism, type GuideItem } from "@/lib/context/tourism-context";
 import { MediaPreviewModal, type PreviewData } from "@/components/ui/media-preview-modal";
 import { AuthPromptModal } from "@/components/ui/auth-prompt-modal";
 import { AuthModal } from "@/components/features/auth/auth-modal";
+import { useFeedback } from "@/lib/context/feedback-context";
 import { USER_ROLE } from "@/lib/constants/domain";
 import { toLocalIsoDate } from "@/lib/utils/schedule-utils";
 import {
@@ -38,6 +39,7 @@ export default function GuidesCatalogPage() {
   const { user } = useAuth();
   const { guideRequests, createGuideRequest } = useBooking();
   const { guides, isLoading } = useTourism();
+  const { notify } = useFeedback();
   const [selectedSpot, setSelectedSpot] = React.useState("Semua Tempat");
   const [previewData, setPreviewData] = React.useState<PreviewData | null>(null);
   const [requestTargetGuide, setRequestTargetGuide] = React.useState<GuideItem | null>(null);
@@ -64,7 +66,7 @@ export default function GuidesCatalogPage() {
       return;
     }
     if (user.role !== USER_ROLE.CUSTOMER) {
-      alert("Hanya akun Wisatawan yang dapat memesan pemandu wisata.");
+      notify("Hanya akun Wisatawan yang dapat memesan pemandu wisata.", "info");
       return;
     }
     setRequestTargetGuide(guide);
@@ -80,7 +82,7 @@ export default function GuidesCatalogPage() {
   const handleConfirmRequest = async () => {
     if (!requestTargetGuide || !chosenSpot || !chosenDate) return;
     if (requestTargetGuide.blockedDates?.includes(chosenDate)) {
-      alert(`Tanggal ${chosenDate} sedang diblokir oleh pemandu. Pilih tanggal lain.`);
+      notify(`Tanggal ${chosenDate} sedang diblokir oleh pemandu. Pilih tanggal lain.`, "error");
       return;
     }
     const countNum = Math.max(1, Number(participants.replace(/\D/g, "")) || 1);
@@ -101,10 +103,10 @@ export default function GuidesCatalogPage() {
     setIsSubmitting(false);
 
     if (!res.success) {
-      alert(res.message || "Gagal mengirim pengajuan.");
+      notify(res.message || "Gagal mengirim pengajuan.", "error");
       return;
     }
-    alert("Permintaan pemandu terkirim! Silakan pantau persetujuan & pembayaran di halaman Permintaan & Tiket.");
+    notify("Permintaan pemandu terkirim! Silakan pantau persetujuan & pembayaran di halaman Permintaan & Tiket.", "success");
     setRequestTargetGuide(null);
     setNotes("");
   };

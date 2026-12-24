@@ -5,6 +5,7 @@ import { Navbar } from "@/components/features/landing/navbar";
 import { FloatingCartBar } from "@/components/ui/floating-cart-bar";
 import { useBooking } from "@/lib/context/booking-context";
 import { useAuth } from "@/lib/context/auth-context";
+import { useFeedback } from "@/lib/context/feedback-context";
 import { useTourism, type ToolItem } from "@/lib/context/tourism-context";
 import { MediaPreviewModal, type PreviewData } from "@/components/ui/media-preview-modal";
 import { AuthPromptModal } from "@/components/ui/auth-prompt-modal";
@@ -25,6 +26,7 @@ import {
 
 export default function ToolsCatalogPage() {
   const { user } = useAuth();
+  const { notify } = useFeedback();
   const { selectedTools, toggleTool } = useBooking();
   const { tools, combos, isLoading } = useTourism();
   const [selectedCategory, setSelectedCategory] = React.useState("Semua");
@@ -51,11 +53,11 @@ export default function ToolsCatalogPage() {
       return;
     }
     if (user.role !== USER_ROLE.CUSTOMER) {
-      alert("Hanya akun Wisatawan yang dapat menyewa peralatan.");
+      notify("Hanya akun Wisatawan yang dapat menyewa peralatan.", "info");
       return;
     }
     if (tool.stock <= 0) {
-      alert("Stok alat ini sedang kosong.");
+      notify("Stok alat ini sedang kosong.", "error");
       return;
     }
     toggleTool({
@@ -76,7 +78,7 @@ export default function ToolsCatalogPage() {
       return;
     }
     if (user.role !== USER_ROLE.CUSTOMER) {
-      alert("Hanya akun Wisatawan yang dapat menyewa paket kombo.");
+      notify("Hanya akun Wisatawan yang dapat menyewa paket kombo.", "info");
       return;
     }
     combo.items.forEach((item) => {

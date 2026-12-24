@@ -2,6 +2,7 @@
 import * as React from "react";
 import { Camera, Upload, CheckSquare, Square } from "lucide-react";
 import { BOOKING_STATUS } from "@/lib/constants/domain";
+import { useFeedback } from "@/lib/context/feedback-context";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 
 export interface CheckinOrderData {
@@ -22,6 +23,7 @@ export function VendorCheckinModal({
   order: CheckinOrderData | null;
   onSuccess?: () => void;
 }) {
+  const { notify } = useFeedback();
   const [isKtpChecked, setIsKtpChecked] = React.useState(false);
   const [isTimeChecked, setIsTimeChecked] = React.useState(false);
   const [photoFile, setPhotoFile] = React.useState<File | null>(null);
@@ -52,7 +54,7 @@ export function VendorCheckinModal({
           .from("gamtara-storage")
           .upload(filePath, photoFile);
         if (uploadError) {
-          alert("Gagal mengunggah foto kondisi awal: " + uploadError.message);
+          notify("Gagal mengunggah foto kondisi awal: " + uploadError.message, "error");
           setIsSubmitting(false);
           return;
         }
@@ -73,12 +75,12 @@ export function VendorCheckinModal({
         .eq("id", order.bookingId);
 
       if (updateErr) {
-        alert("Gagal memperbarui status pesanan: " + updateErr.message);
+        notify("Gagal memperbarui status pesanan: " + updateErr.message, "error");
         setIsSubmitting(false);
         return;
       }
 
-      alert("Barang diserahkan! Status pesanan berubah menjadi Sedang Digunakan.");
+      notify("Barang diserahkan! Status pesanan berubah menjadi Sedang Digunakan.", "success");
       setIsKtpChecked(false);
       setIsTimeChecked(false);
       setPhotoFile(null);

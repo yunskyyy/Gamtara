@@ -8,6 +8,7 @@ import {
   USER_ROLE,
   splitPlatformRevenue,
 } from "@/lib/constants/domain";
+import { useFeedback } from "@/lib/context/feedback-context";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 
 export interface CheckoutOrderData {
@@ -30,6 +31,7 @@ export function VendorCheckoutInspectionModal({
   order: CheckoutOrderData | null;
   onSuccess?: () => void;
 }) {
+  const { notify } = useFeedback();
   const [fines, setFines] = React.useState({ pasak: false, frame: false });
   const [customFine, setCustomFine] = React.useState("0");
   const [damageNotes, setDamageNotes] = React.useState("");
@@ -58,7 +60,7 @@ export function VendorCheckoutInspectionModal({
           .from("gamtara-storage")
           .upload(filePath, photoFile);
         if (uploadError) {
-          alert("Gagal mengunggah foto kondisi akhir: " + uploadError.message);
+          notify("Gagal mengunggah foto kondisi akhir: " + uploadError.message, "error");
           setIsSubmitting(false);
           return;
         }
@@ -104,7 +106,7 @@ export function VendorCheckoutInspectionModal({
           },
         ]);
         if (dispErr) {
-          alert("Gagal mencatat klaim denda: " + dispErr.message);
+          notify("Gagal mencatat klaim denda: " + dispErr.message, "error");
           setIsSubmitting(false);
           return;
         }
@@ -119,7 +121,7 @@ export function VendorCheckoutInspectionModal({
         .eq("id", order.bookingId);
 
       if (bookingErr) {
-        alert("Gagal memperbarui status pesanan: " + bookingErr.message);
+        notify("Gagal memperbarui status pesanan: " + bookingErr.message, "error");
         setIsSubmitting(false);
         return;
       }
@@ -148,10 +150,11 @@ export function VendorCheckoutInspectionModal({
         }
       }
 
-      alert(
+      notify(
         totalDenda > 0
           ? "Tagihan Denda & Bukti Foto Diterbitkan ke SuperAdmin!"
-          : "Barang Aman. Transaksi Selesai & Pencairan Dana Dijadwalkan!"
+          : "Barang Aman. Transaksi Selesai & Pencairan Dana Dijadwalkan!",
+        totalDenda > 0 ? "info" : "success"
       );
       setFines({ pasak: false, frame: false });
       setCustomFine("0");

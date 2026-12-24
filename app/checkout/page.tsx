@@ -19,9 +19,11 @@ import {
 } from "lucide-react";
 import {
   calculateDistanceKm,
+  getCurrentPositionWithFallback,
   TERNATE_CENTER_LAT,
   TERNATE_CENTER_LNG,
 } from "@/lib/utils/geo-utils";
+import { useFeedback } from "@/lib/context/feedback-context";
 import { SHARED_MEETING_POINTS } from "@/lib/constants/domain";
 import { toLocalIsoDate } from "@/lib/utils/schedule-utils";
 
@@ -30,6 +32,7 @@ export default function CheckoutPage() {
   const { user } = useAuth();
   const { selectedTools, removeToolsByIds, refreshBookings } = useBooking();
   const { combos, tools } = useTourism();
+  const { notify } = useFeedback();
 
   const today = toLocalIsoDate();
   const [startDate, setStartDate] = React.useState(today);
@@ -39,10 +42,13 @@ export default function CheckoutPage() {
     Record<string, "pickup" | "delivery">
   >({});
   const [meetingPoints, setMeetingPoints] = React.useState<Record<string, string>>({});
+  const [locatingVendor, setLocatingVendor] = React.useState<string | null>(null);
+  const [geoFeedback, setGeoFeedback] = React.useState<
+    Record<string, { ok: boolean; message: string }>
+  >({});
 
   // Kuesioner peminjaman (wajib diisi sebelum ajukan ke pemilik)
   const [destination, setDestination] = React.useState("");
-  const [participants, setParticipants] = React.useState("2");
   const [experience, setExperience] = React.useState("Berpengalaman");
   const [notes, setNotes] = React.useState("");
   const [agreedKtp, setAgreedKtp] = React.useState(false);
@@ -54,9 +60,13 @@ export default function CheckoutPage() {
   });
 
   React.useEffect(() => {
-    if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition((pos) =>
-        setUserGeo({ lat: pos.coords.latitude, lng: pos.coords.longitude })
+    if (typeof window !== "undefined" && window.isSecureContext && navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => setUserGeo({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
+        () => {
+          // Gunakan default pusat Ternate secara diam-diam saat mount
+        },
+        { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
       );
     }
   }, []);
@@ -77,43 +87,60 @@ export default function CheckoutPage() {
     }, {} as Record<string, typeof selectedTools>);
   }, [selectedTools]);
 
-  const handleUseMyGps = (vendorName: string) => {
-    if (!navigator.geolocation) {
-      alert("Browser tidak mendukung GPS.");
+  const handleUseMyGps = async (vendorName: string) => {
+    if (locatingVendor) return;
+    setLocatingVendor(vendorName);
+    setGeoFeedback((prev) => {
+      const next = { ...prev };
+      delete next[vendorName];
+      return next;
+    });
+
+    const geo = await getCurrentPositionWithFallback();
+    setLocatingVendor(null);
+
+    if (!geo.ok) {
+      setGeoFeedback((prev) => ({
+        ...prev,
+        [vendorName]: { ok: false, message: geo.message },
+      }));
+      notify(geo.message, "error");
       return;
     }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const coordsText = `GPS Saya (${pos.coords.latitude.toFixed(5)}, ${pos.coords.longitude.toFixed(5)})`;
-        setUserGeo({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-        setMeetingPoints((prev) => ({ ...prev, [vendorName]: coordsText }));
+
+    const coordsText = `GPS Saya (${geo.lat.toFixed(5)}, ${geo.lng.toFixed(5)})`;
+    setUserGeo({ lat: geo.lat, lng: geo.lng });
+    setMeetingPoints((prev) => ({ ...prev, [vendorName]: coordsText }));
+    setGeoFeedback((prev) => ({
+      ...prev,
+      [vendorName]: {
+        ok: true,
+        message: "Koordinat GPS terdeteksi dan diisikan ke titik temu.",
       },
-      () => alert("Izin lokasi ditolak. Pilih titik kumpul bersama dari daftar.")
-    );
+    }));
+    notify("Lokasi GPS Anda berhasil terdeteksi!", "success");
   };
 
   const handleSubmitRequest = async (vendorName: string, items: typeof selectedTools) => {
     if (!user) {
-      alert("Silakan masuk terlebih dahulu.");
+      notify("Silakan masuk terlebih dahulu.", "error");
       return;
     }
     if (!destination.trim()) {
-      alert("Isi tujuan pemakaian alat terlebih dahulu pada kuesioner.");
+      notify("Isi tujuan pemakaian alat terlebih dahulu pada kuesioner.", "error");
       return;
     }
     if (!agreedKtp) {
-      alert("Centang persetujuan membawa KTP asli sebagai jaminan serah terima.");
+      notify("Centang persetujuan membawa KTP asli sebagai jaminan serah terima.", "error");
       return;
     }
 
     const deliveryType = deliveryOptions[vendorName] || "pickup";
     const chosenMeetingPoint = meetingPoints[vendorName] || "";
     if (deliveryType === "delivery" && !chosenMeetingPoint.trim()) {
-      alert("Pilih lokasi titik temu bersama atau gunakan GPS Anda untuk opsi diantar.");
+      notify("Pilih lokasi titik temu bersama atau gunakan GPS Anda untuk opsi diantar.", "error");
       return;
     }
-
-    const parsedParticipants = Math.max(1, Number(participants.replace(/\D/g, "")) || 1);
 
     setSubmittingVendor(vendorName);
     try {
@@ -131,7 +158,6 @@ export default function CheckoutPage() {
           userLng: userGeo.lng,
           questionnaire: {
             destination: destination.trim(),
-            participants: `${parsedParticipants} Orang`,
             experience,
             notes,
             agreedKtp,
@@ -140,7 +166,7 @@ export default function CheckoutPage() {
       });
       const result = await res.json();
       if (!res.ok || !result.success) {
-        alert(result.message || "Gagal mengirim pengajuan sewa.");
+        notify(result.message || "Gagal mengirim pengajuan sewa.", "error");
         setSubmittingVendor(null);
         return;
       }
@@ -150,12 +176,15 @@ export default function CheckoutPage() {
       await refreshBookings();
       setSubmittingVendor(null);
 
-      alert("Pengajuan sewa terkirim ke pemilik! Anda dapat membayar setelah pemilik menyetujui.");
+      notify(
+        "Pengajuan sewa terkirim ke pemilik! Anda dapat membayar setelah pemilik menyetujui.",
+        "success"
+      );
       if (remainingVendors.length === 0) {
         router.push("/profile");
       }
     } catch {
-      alert("Terjadi gangguan jaringan saat mengirim pengajuan.");
+      notify("Terjadi gangguan jaringan saat mengirim pengajuan.", "error");
       setSubmittingVendor(null);
     }
   };
@@ -246,36 +275,17 @@ export default function CheckoutPage() {
                   className="w-full p-2.5 bg-[#f4f2eb] border border-stone-300"
                 />
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-stone-700 mb-1">Estimasi Peserta Rombongan (Orang)</label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    min={1}
-                    max={100}
-                    required
-                    value={participants}
-                    onChange={(e) => setParticipants(e.target.value.replace(/\D/g, "").slice(0, 3))}
-                    placeholder="2"
-                    className="w-full min-h-[42px] p-2.5 bg-[#f4f2eb] border border-stone-300 font-mono"
-                  />
-                  <p className="text-[10px] text-stone-500 mt-1">
-                    Hanya info kelayakan untuk pemilik toko; tidak mengurangi atau mengalikan stok unit alat.
-                  </p>
-                </div>
-                <div>
-                  <label className="block font-bold text-stone-700 mb-1">Pengalaman Pakai Alat</label>
-                  <select
-                    value={experience}
-                    onChange={(e) => setExperience(e.target.value)}
-                    className="w-full min-h-[42px] p-2.5 bg-[#f4f2eb] border border-stone-300"
-                  >
-                    <option value="Pemula (Perlu Panduan Singkat)">Pemula (Perlu Panduan)</option>
-                    <option value="Pernah Pakai">Pernah Pakai</option>
-                    <option value="Berpengalaman">Berpengalaman</option>
-                  </select>
-                </div>
+              <div>
+                <label className="block font-bold text-stone-700 mb-1">Pengalaman Pakai Alat</label>
+                <select
+                  value={experience}
+                  onChange={(e) => setExperience(e.target.value)}
+                  className="w-full min-h-[42px] p-2.5 bg-[#f4f2eb] border border-stone-300 rounded-lg"
+                >
+                  <option value="Pemula (Perlu Panduan Singkat)">Pemula (Perlu Panduan)</option>
+                  <option value="Pernah Pakai">Pernah Pakai</option>
+                  <option value="Berpengalaman">Berpengalaman</option>
+                </select>
               </div>
               <div>
                 <label className="block font-bold text-stone-700 mb-1">Catatan Tambahan</label>
@@ -406,28 +416,39 @@ export default function CheckoutPage() {
                       )}
 
                       {deliveryType === "delivery" && !isDeliveryBlocked && (
-                        <div className="ml-6 p-3 bg-[#f4f2eb] border border-stone-300 space-y-2">
-                          <div className="flex flex-wrap gap-2">
+                        <div className="ml-0 sm:ml-6 p-3 bg-[#f4f2eb] border border-stone-300 rounded-lg space-y-2.5">
+                          <div className="flex flex-col sm:flex-row flex-wrap gap-2">
                             <button
                               type="button"
-                              onClick={() => handleUseMyGps(vendorName)}
-                              className="px-2.5 py-1.5 bg-[#1d3a28] text-white font-mono text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer"
+                              disabled={locatingVendor === vendorName}
+                              onClick={() => void handleUseMyGps(vendorName)}
+                              className="min-h-[40px] px-3.5 py-2 bg-[#1d3a28] hover:bg-[#152a1b] text-white rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
                             >
-                              <Navigation className="w-3 h-3" /> Pakai Lokasi GPS Saya
+                              <Navigation className={`w-3.5 h-3.5 ${locatingVendor === vendorName ? "animate-pulse" : ""}`} />
+                              {locatingVendor === vendorName ? "Mencari GPS..." : "Pakai Lokasi GPS Saya"}
                             </button>
                             <select
-                              value=""
+                              value={
+                                (SHARED_MEETING_POINTS as readonly string[]).includes(meetingPoints[vendorName] || "")
+                                  ? meetingPoints[vendorName]
+                                  : ""
+                              }
                               onChange={(e) => {
                                 if (e.target.value) {
                                   setMeetingPoints((prev) => ({
                                     ...prev,
                                     [vendorName]: e.target.value,
                                   }));
+                                  setGeoFeedback((prev) => {
+                                    const next = { ...prev };
+                                    delete next[vendorName];
+                                    return next;
+                                  });
                                 }
                               }}
-                              className="flex-1 min-w-[180px] p-1.5 bg-white border border-stone-300 text-[11px]"
+                              className="flex-1 min-w-[180px] min-h-[40px] px-2.5 py-1.5 bg-white border border-stone-300 rounded-lg text-xs"
                             >
-                              <option value="">Pilih Titik Temu Bersama...</option>
+                              <option value="">Pilih Titik Kumpul Bersama...</option>
                               {SHARED_MEETING_POINTS.map((pt) => (
                                 <option key={pt} value={pt}>
                                   {pt}
@@ -435,6 +456,17 @@ export default function CheckoutPage() {
                               ))}
                             </select>
                           </div>
+                          {geoFeedback[vendorName] && (
+                            <p
+                              className={`text-[11px] px-2.5 py-2 rounded-md border ${
+                                geoFeedback[vendorName].ok
+                                  ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                                  : "bg-amber-50 border-amber-300 text-amber-900"
+                              }`}
+                            >
+                              {geoFeedback[vendorName].message}
+                            </p>
+                          )}
                           <input
                             type="text"
                             placeholder="Atau ketik titik temu yang diajukan ke pemilik..."
@@ -445,7 +477,7 @@ export default function CheckoutPage() {
                                 [vendorName]: e.target.value,
                               }))
                             }
-                            className="w-full p-2 bg-white border border-stone-300 text-xs"
+                            className="w-full min-h-[40px] p-2.5 bg-white border border-stone-300 rounded-lg text-xs"
                           />
                           <p className="text-[10px] text-stone-500">
                             Lokasi titik temu ini akan dikonfirmasi oleh pemilik toko saat menyetujui pesanan.
@@ -480,7 +512,7 @@ export default function CheckoutPage() {
                     <button
                       onClick={() => handleSubmitRequest(vendorName, items)}
                       disabled={submittingVendor === vendorName}
-                      className="w-full min-h-[44px] py-3 bg-[#1d3a28] hover:bg-[#152a1b] text-white font-bold uppercase tracking-wider transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-md disabled:opacity-50 text-[clamp(0.7rem,1.1vw,0.8rem)]"
+                      className="w-full min-h-[44px] py-3 bg-[#1d3a28] hover:bg-[#152a1b] text-white rounded-lg font-semibold tracking-wide transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-md disabled:opacity-50 text-[clamp(0.75rem,1.1vw,0.85rem)]"
                     >
                       <Send className="w-4 h-4 text-[#c5922e]" />
                       {submittingVendor === vendorName

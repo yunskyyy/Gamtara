@@ -25,6 +25,7 @@ import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { Toast, ToastType } from "@/components/ui/toast";
 import { RolePortalShell, type PortalNavItem } from "@/components/layout/role-portal-shell";
 import { AnalyticsChart } from "@/components/ui/analytics-chart";
+import { useFeedback } from "@/lib/context/feedback-context";
 import { aggregateByPeriod } from "@/lib/utils/analytics-utils";
 import {
   ACCOUNT_STATUS,
@@ -51,6 +52,7 @@ export default function PemanduDashboardPage() {
   const router = useRouter();
   const { user, isLoaded } = useAuth();
   const { guideRequests, runGuideAction, refreshBookings } = useBooking();
+  const { confirmDialog } = useFeedback();
   const [activeNav, setActiveNav] = React.useState("overview");
   const [chartGranularity, setChartGranularity] = React.useState<"month" | "week">("month");
 
@@ -266,7 +268,14 @@ export default function PemanduDashboardPage() {
   };
 
   const handleDeleteSpotRate = async (spot: string) => {
-    if (!confirm(`Hapus tarif untuk spot ${spot}?`)) return;
+    const confirmed = await confirmDialog({
+      title: "Hapus Tarif Spot",
+      message: `Hapus tarif pemandu untuk spot wisata "${spot}"?`,
+      confirmLabel: "Ya, Hapus Tarif",
+      cancelLabel: "Batal",
+      destructive: true,
+    });
+    if (!confirmed) return;
     await persistSpotRates(spotRates.filter((sr) => sr.spot !== spot));
   };
 

@@ -3,9 +3,11 @@ import { createClient } from "@supabase/supabase-js";
 import { getSupabaseServerClient } from "@/lib/supabase/server";
 import { ACCOUNT_STATUS, USER_ROLE, type UserRole } from "@/lib/constants/domain";
 
-interface CreateUserBody {
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
+interface InviteUserBody {
   email?: string;
-  password?: string;
   name?: string;
   nik?: string;
   phone?: string;
@@ -16,11 +18,27 @@ interface CreateUserBody {
   storeName?: string;
 }
 
+function normalizeEnvValue(val?: string): string {
+  if (!val) return "";
+  return val.trim().replace(/^["']|["']$/g, "");
+}
+
+function resolveAppOrigin(req: NextRequest): string {
+  const configuredAppUrl = normalizeEnvValue(process.env.NEXT_PUBLIC_APP_URL);
+  if (configuredAppUrl) return configuredAppUrl.replace(/\/$/, "");
+  const headerOrigin = req.headers.get("origin");
+  if (headerOrigin) return headerOrigin.replace(/\/$/, "");
+  return req.nextUrl.origin.replace(/\/$/, "");
+}
+
 export async function POST(req: NextRequest) {
   const serverSupabase = await getSupabaseServerClient();
   if (!serverSupabase) {
     return NextResponse.json(
-      { success: false, message: "Konfigurasi Supabase belum tersedia." },
+      {
+        success: false,
+        message: "Konfigurasi NEXT_PUBLIC_SUPABASE_URL atau ANON KEY belum tersedia di server.",
+      },
       { status: 500 }
     );
   }
@@ -45,37 +63,62 @@ export async function POST(req: NextRequest) {
 
   if (callerProfile?.role !== USER_ROLE.ADMIN) {
     return NextResponse.json(
-      { success: false, message: "Hanya SuperAdmin yang berhak membuat akun langsung." },
+      { success: false, message: "Hanya SuperAdmin yang berhak mengundang dan mengaktifkan akun." },
       { status: 403 }
     );
   }
 
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  if (!serviceRoleKey || !supabaseUrl) {
+  // Baca env strictly di runtime handler (tanpa top-level caching saat build)
+  const supabaseUrl = normalizeEnvValue(process.env.NEXT_PUBLIC_SUPABASE_URL);
+  const serviceRoleKey = normalizeEnvValue(process.env.SUPABASE_SERVICE_ROLE_KEY);
+
+  const hasSupabaseUrl = Boolean(supabaseUrl);
+  const hasServiceRoleKey = Boolean(serviceRoleKey);
+  const serviceRoleKeyPrefix = hasServiceRoleKey ? serviceRoleKey.slice(0, 4) : "none";
+
+  console.info("[api/admin/users] runtime env diagnostics:", {
+    hasSupabaseUrl,
+    hasServiceRoleKey,
+    serviceRoleKeyPrefix,
+    vercelEnv: process.env.VERCEL_ENV || "local",
+  });
+
+  if (!hasSupabaseUrl) {
     return NextResponse.json(
       {
         success: false,
+        code: "ENV_MISSING_SUPABASE_URL",
         message:
-          "SUPABASE_SERVICE_ROLE_KEY belum diatur di .env.local. Tambahkan key service_role dari Supabase Dashboard → Settings → API untuk mengaktifkan tambah user langsung oleh SuperAdmin.",
+          "Variabel env NEXT_PUBLIC_SUPABASE_URL kosong pada runtime server. Periksa Environment Variables proyek lalu redeploy.",
       },
-      { status: 501 }
+      { status: 500 }
     );
   }
 
-  let body: CreateUserBody;
+  if (!hasServiceRoleKey) {
+    return NextResponse.json(
+      {
+        success: false,
+        code: "ENV_MISSING_SERVICE_ROLE_KEY",
+        message:
+          "Variabel env SUPABASE_SERVICE_ROLE_KEY kosong atau belum aktif di runtime server. Pastikan sudah diset pada environment aktif (Production/Preview) di Vercel lalu redeploy tanpa Build Cache.",
+      },
+      { status: 500 }
+    );
+  }
+
+  let body: InviteUserBody;
   try {
     body = await req.json();
   } catch {
     return NextResponse.json(
-      { success: false, message: "Format data tidak valid." },
+      { success: false, message: "Format JSON permintaan tidak valid." },
       { status: 400 }
     );
   }
 
   const {
     email,
-    password,
     name,
     nik = "",
     phone = "",
@@ -86,9 +129,12 @@ export async function POST(req: NextRequest) {
     storeName = "",
   } = body;
 
-  if (!email || !password || !name || password.length < 6) {
+  const cleanEmail = (email || "").trim().toLowerCase();
+  const cleanName = (name || "").trim();
+
+  if (!cleanEmail || !cleanName) {
     return NextResponse.json(
-      { success: false, message: "Nama, email, dan kata sandi (min. 6 karakter) wajib diisi." },
+      { success: false, message: "Nama lengkap dan email wajib diisi." },
       { status: 400 }
     );
   }
@@ -96,7 +142,10 @@ export async function POST(req: NextRequest) {
   const cleanNik = nik.replace(/\D/g, "");
   if (nik.trim() && !/^\d{16}$/.test(cleanNik)) {
     return NextResponse.json(
-      { success: false, message: "Format NIK tidak valid. Jika diisi, NIK wajib tepat 16 digit angka." },
+      {
+        success: false,
+        message: "Format NIK tidak valid. Jika diisi, NIK wajib tepat 16 digit angka.",
+      },
       { status: 400 }
     );
   }
@@ -109,90 +158,144 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const adminClient = createClient(supabaseUrl, serviceRoleKey, {
-    auth: { autoRefreshToken: false, persistSession: false },
-  });
+  try {
+    const adminClient = createClient(supabaseUrl, serviceRoleKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
 
-  const { data: createdAuth, error: createAuthError } = await adminClient.auth.admin.createUser({
-    email,
-    password,
-    email_confirm: true,
-    user_metadata: {
-      full_name: name,
-      nik: cleanNik,
-      phone: cleanPhone,
-      origin,
-      address,
-      gender,
-      role,
-    },
-  });
+    const appOrigin = resolveAppOrigin(req);
+    const redirectTo = `${appOrigin}/set-password`;
 
-  if (createAuthError || !createdAuth.user) {
+    const { data: invitedData, error: inviteError } =
+      await adminClient.auth.admin.inviteUserByEmail(cleanEmail, {
+        redirectTo,
+        data: {
+          full_name: cleanName,
+          nik: cleanNik,
+          phone: cleanPhone,
+          origin,
+          address,
+          gender,
+          role,
+          store_name: role === USER_ROLE.VENDOR ? storeName.trim() : "",
+          invited_by_admin: true,
+        },
+      });
+
+    if (inviteError || !invitedData?.user) {
+      console.error("[api/admin/users] Supabase inviteUserByEmail error:", {
+        message: inviteError?.message,
+        status: inviteError?.status,
+        code: inviteError?.code,
+      });
+      return NextResponse.json(
+        {
+          success: false,
+          code: inviteError?.code || "SUPABASE_INVITE_ERROR",
+          message: `Supabase Auth gagal mengirim undangan: ${
+            inviteError?.message || "User tidak terbentuk"
+          }`,
+        },
+        { status: inviteError?.status || 400 }
+      );
+    }
+
+    const newUserId = invitedData.user.id;
+
+    const { error: profileError } = await adminClient.from("profiles").upsert(
+      [
+        {
+          id: newUserId,
+          nik: cleanNik || null,
+          email: cleanEmail,
+          full_name: cleanName,
+          phone: cleanPhone,
+          origin,
+          address,
+          gender,
+          role,
+          status: ACCOUNT_STATUS.ACTIVE,
+        },
+      ],
+      { onConflict: "id" }
+    );
+
+    if (profileError) {
+      console.error("[api/admin/users] Supabase profiles upsert error:", profileError);
+      return NextResponse.json(
+        {
+          success: false,
+          code: profileError.code || "SUPABASE_PROFILE_ERROR",
+          message: `Undangan auth terkirim, namun gagal menyimpan profil: ${profileError.message}`,
+        },
+        { status: 500 }
+      );
+    }
+
+    if (role === USER_ROLE.VENDOR) {
+      const { error: storeError } = await adminClient.from("stores").insert([
+        {
+          owner_id: newUserId,
+          store_name: storeName.trim(),
+          location: origin || "Ternate",
+          lat: 0.7893,
+          lng: 127.3871,
+        },
+      ]);
+      if (storeError) {
+        console.error("[api/admin/users] Supabase stores insert error:", storeError);
+        return NextResponse.json(
+          {
+            success: false,
+            code: storeError.code || "SUPABASE_STORE_ERROR",
+            message: `Profil terbuat, namun gagal membuat data toko: ${storeError.message}`,
+          },
+          { status: 500 }
+        );
+      }
+    } else if (role === USER_ROLE.GUIDE) {
+      const { error: guideError } = await adminClient.from("guide_profiles").upsert(
+        [
+          {
+            profile_id: newUserId,
+            languages: "Bahasa Indonesia",
+            specialty_spots: ["Pantai Sulamadaha"],
+            rate_per_day: 0,
+            availability_status: "available",
+          },
+        ],
+        { onConflict: "profile_id" }
+      );
+      if (guideError) {
+        console.error("[api/admin/users] Supabase guide_profiles upsert error:", guideError);
+        return NextResponse.json(
+          {
+            success: false,
+            code: guideError.code || "SUPABASE_GUIDE_ERROR",
+            message: `Profil terbuat, namun gagal membuat profil pemandu: ${guideError.message}`,
+          },
+          { status: 500 }
+        );
+      }
+    }
+
+    return NextResponse.json({
+      success: true,
+      userId: newUserId,
+      message: `Undangan aktif berhasil dikirim ke ${cleanEmail}. User (${role}) langsung berstatus AKTIF dan dapat mengatur kata sandi via tautan email.`,
+    });
+  } catch (err) {
+    console.error("[api/admin/users] Unexpected error:", err);
     return NextResponse.json(
       {
         success: false,
-        message: createAuthError?.message || "Gagal membuat akun auth.",
+        code: "SUPABASE_UNEXPECTED_ERROR",
+        message:
+          err instanceof Error
+            ? `Kesalahan server Supabase Admin: ${err.message}`
+            : "Terjadi kesalahan tidak terduga saat memproses undangan user.",
       },
-      { status: 400 }
-    );
-  }
-
-  const newUserId = createdAuth.user.id;
-
-  const { error: profileError } = await adminClient.from("profiles").upsert(
-    [
-      {
-        id: newUserId,
-        nik: cleanNik || null,
-        email,
-        full_name: name,
-        phone: cleanPhone,
-        origin,
-        address,
-        gender,
-        role,
-        status: ACCOUNT_STATUS.ACTIVE,
-      },
-    ],
-    { onConflict: "id" }
-  );
-
-  if (profileError) {
-    return NextResponse.json(
-      { success: false, message: "Auth terbuat, tetapi gagal menyimpan profil: " + profileError.message },
       { status: 500 }
     );
   }
-
-  if (role === USER_ROLE.VENDOR) {
-    await adminClient.from("stores").insert([
-      {
-        owner_id: newUserId,
-        store_name: storeName.trim(),
-        location: origin || "Ternate",
-        lat: 0.7893,
-        lng: 127.3871,
-      },
-    ]);
-  } else if (role === USER_ROLE.GUIDE) {
-    await adminClient.from("guide_profiles").upsert(
-      [
-        {
-          profile_id: newUserId,
-          languages: "Bahasa Indonesia",
-          specialty_spots: ["Pantai Sulamadaha"],
-          rate_per_day: 0,
-          availability_status: "available",
-        },
-      ],
-      { onConflict: "profile_id" }
-    );
-  }
-
-  return NextResponse.json({
-    success: true,
-    userId: newUserId,
-    message: `Akun ${name} (${role}) berhasil dibuat dan langsung AKTIF.`,
-  });
 }

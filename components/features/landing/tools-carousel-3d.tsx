@@ -7,6 +7,7 @@ import { Playfair_Display } from "next/font/google";
 import { useTourism, ToolItem } from "@/lib/context/tourism-context";
 import { useBooking } from "@/lib/context/booking-context";
 import { useAuth } from "@/lib/context/auth-context";
+import { useFeedback } from "@/lib/context/feedback-context";
 import { AuthPromptModal } from "@/components/ui/auth-prompt-modal";
 import { AuthModal } from "@/components/features/auth/auth-modal";
 import { USER_ROLE } from "@/lib/constants/domain";
@@ -15,6 +16,7 @@ const playfair = Playfair_Display({ subsets: ["latin"], weight: ["900"], style: 
 
 export function ToolsCarousel3D() {
   const { user } = useAuth();
+  const { notify } = useFeedback();
   const { selectedTools, toggleTool } = useBooking();
   const { tools } = useTourism();
   const [progress, setProgress] = React.useState(0);
@@ -53,11 +55,11 @@ export function ToolsCarousel3D() {
     e.stopPropagation();
     if (!user) { setIsPromptOpen(true); return; }
     if (user.role !== USER_ROLE.CUSTOMER) {
-      alert("Hanya akun Wisatawan yang dapat menyewa peralatan.");
+      notify("Hanya akun Wisatawan yang dapat menyewa peralatan.", "info");
       return;
     }
     if (item.stock <= 0) {
-      alert("Stok alat ini sedang habis.");
+      notify("Stok alat ini sedang habis.", "error");
       return;
     }
     toggleTool({ id: item.id, name: item.name, price: item.price, ownerName: item.ownerName, img: item.img, vendorId: item.vendorId, lat: item.lat, lng: item.lng });
@@ -68,7 +70,7 @@ export function ToolsCarousel3D() {
   return (
     <section id="catalog-section" className="relative py-24 bg-[#18221c] text-stone-100 overflow-hidden min-h-[800px] flex flex-col justify-center items-center select-none">
       <div className="relative z-10 text-center mb-12 px-4 max-w-2xl">
-        <span className="font-mono text-xs text-[#c5922e] tracking-widest uppercase mb-3 block font-bold">// GEAR PASSPORT CATALOG</span>
+        <span className="font-mono text-xs text-[#c5922e] tracking-widest uppercase mb-3 block font-bold">{"// GEAR PASSPORT CATALOG"}</span>
         <h2 className={`${playfair.className} text-4xl sm:text-6xl font-black italic tracking-tight text-stone-100 mb-4`}>
           Perlengkapan Outdoor
         </h2>
@@ -80,12 +82,12 @@ export function ToolsCarousel3D() {
         className="relative z-10 w-full max-w-6xl h-[520px] flex items-center justify-center perspective-[1200px] cursor-grab active:cursor-grabbing touch-pan-y"
       >
         {tools.map((item, index) => {
-          let rawOffset = index - progress;
+          const rawOffset = index - progress;
           let offset = ((rawOffset % total) + total) % total;
           if (offset > total / 2) offset -= total;
 
           const absOffset = Math.abs(offset);
-          let opacity = absOffset < 0.8 ? 1 : absOffset < 2.2 ? (2.2 - absOffset) / 1.4 : 0;
+          const opacity = absOffset < 0.8 ? 1 : absOffset < 2.2 ? (2.2 - absOffset) / 1.4 : 0;
           const scale = Math.max(0.65, 1 - absOffset * 0.16);
           const zIndex = Math.round(100 - absOffset * 20);
           const isSelected = selectedTools.some((t) => t.id === item.id);

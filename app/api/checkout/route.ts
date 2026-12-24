@@ -191,18 +191,23 @@ export async function POST(req: NextRequest) {
   const { platformFee, netAmount } = splitPlatformRevenue(totalAmount);
   const qrCodeToken = `TRX-${Date.now().toString().slice(-6)}-${Math.floor(10 + Math.random() * 90)}`;
 
-  const participantNum = Number(String(questionnaire.participants || "1").replace(/\D/g, "")) || 1;
-  if (participantNum < 1 || participantNum > 100) {
-    return NextResponse.json(
-      { success: false, message: "Estimasi jumlah peserta harus antara 1 sampai 100 orang." },
-      { status: 400 }
-    );
-  }
-  const normalizedQuestionnaire = {
-    ...questionnaire,
-    // Info kuota peserta murni metadata kelayakan (terpisah dari kalkulasi 1 unit stok per produk)
-    participants: `${participantNum} Orang`,
+  const rawParticipants = String(questionnaire.participants || "").trim();
+  const normalizedQuestionnaire: Record<string, unknown> = {
+    destination: questionnaire.destination || "",
+    experience: questionnaire.experience || "",
+    notes: questionnaire.notes || "",
+    agreedKtp: Boolean(questionnaire.agreedKtp),
   };
+  if (rawParticipants) {
+    const participantNum = Number(rawParticipants.replace(/\D/g, "")) || 1;
+    if (participantNum < 1 || participantNum > 100) {
+      return NextResponse.json(
+        { success: false, message: "Estimasi jumlah peserta harus antara 1 sampai 100 orang." },
+        { status: 400 }
+      );
+    }
+    normalizedQuestionnaire.participants = `${participantNum} Orang`;
+  }
   const { data: booking, error: bookingError } = await supabase
     .from("bookings")
     .insert([

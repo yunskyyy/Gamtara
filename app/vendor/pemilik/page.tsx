@@ -25,6 +25,7 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { useAuth } from "@/lib/context/auth-context";
+import { useFeedback } from "@/lib/context/feedback-context";
 import { useTourism, type ToolItem } from "@/lib/context/tourism-context";
 import { RolePortalShell, type PortalNavItem } from "@/components/layout/role-portal-shell";
 import { AnalyticsChart } from "@/components/ui/analytics-chart";
@@ -96,11 +97,13 @@ interface VendorBookingRow {
 export default function PemilikDashboardPage() {
   const router = useRouter();
   const { user, isLoaded } = useAuth();
+  const { notify, confirmDialog } = useFeedback();
   const { tools, masterItems, combos, refreshData } = useTourism();
   const supabase = React.useMemo(() => getSupabaseBrowserClient(), []);
 
   const [activeNav, setActiveNav] = React.useState("overview");
   const [chartGranularity, setChartGranularity] = React.useState<"month" | "week">("month");
+  const [katalogCategoryFilter, setKatalogCategoryFilter] = React.useState<string>("Semua");
   const [storeId, setStoreId] = React.useState<string>("");
   const [vendorName, setVendorName] = React.useState<string>("");
   const [storeLocation, setStoreLocation] = React.useState<string>("Ternate");
@@ -399,11 +402,11 @@ export default function PemilikDashboardPage() {
   const handleSaveTool = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!storeId || !selectedMaster) {
-      alert("Pilih nama barang standar terlebih dahulu.");
+      notify("Pilih nama barang standar terlebih dahulu.", "error");
       return;
     }
     if (!editingTool && !croppedImageFile) {
-      alert("Wajib memilih/memotret dan menyesuaikan ukuran foto alat terlebih dahulu.");
+      notify("Wajib memilih/memotret dan menyesuaikan ukuran foto alat terlebih dahulu.", "error");
       return;
     }
 
@@ -442,22 +445,31 @@ export default function PemilikDashboardPage() {
 
     setIsSavingTool(false);
     if (!res.success) {
-      alert(res.message);
+      notify(res.message, "error");
       return;
     }
 
-    alert(res.message);
+    notify(res.message, "success");
     setIsToolModalOpen(false);
     await refreshData();
   };
 
   const handleDeleteTool = async (tool: ToolItem) => {
-    if (!confirm(`Hapus unit "${tool.name}" dari katalog toko?`)) return;
+    const confirmed = await confirmDialog({
+      title: "Hapus Unit Barang",
+      message: `Hapus unit "${tool.name}"${tool.sizeType ? ` (${tool.sizeType})` : ""} dari katalog toko Anda? Tindakan ini tidak dapat dibatalkan.`,
+      confirmLabel: "Ya, Hapus Unit",
+      cancelLabel: "Batal",
+      destructive: true,
+    });
+    if (!confirmed) return;
+
     const res = await deleteTool(tool.id);
     if (!res.success) {
-      alert(res.message);
+      notify(res.message, "error");
       return;
     }
+    notify(`Unit "${tool.name}" berhasil dihapus dari katalog.`, "success");
     await refreshData();
   };
 
@@ -477,8 +489,10 @@ export default function PemilikDashboardPage() {
         }),
       });
       const data = await res.json();
-      alert(data.message);
+      notify(data.message || "Status pesanan diperbarui.", res.ok ? "success" : "error");
       await fetchVendorDataAndOrders();
+    } catch {
+      notify("Gagal menghubungi server untuk memproses pesanan.", "error");
     } finally {
       setIsActingId(null);
     }
@@ -497,7 +511,7 @@ export default function PemilikDashboardPage() {
       notes: reqNotes,
     });
     setIsSendingReq(false);
-    alert(res.message);
+    notify(res.message, res.success ? "success" : "error");
     if (res.success) {
       setIsRequestItemOpen(false);
       setReqItemName("");
@@ -508,7 +522,7 @@ export default function PemilikDashboardPage() {
   const handleCreateCombo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supabase || !storeId || comboProductIds.length < 2) {
-      alert("Pilih minimal 2 unit barang yang berkaitan untuk membuat Paket Kombo.");
+      notify("Pilih minimal 2 unit barang yang berkaitan untuk membuat Paket Kombo.", "error");
       return;
     }
     setIsSavingCombo(true);
@@ -527,7 +541,7 @@ export default function PemilikDashboardPage() {
       .single();
 
     if (comboErr || !createdCombo) {
-      alert("Gagal membuat paket kombo: " + (comboErr?.message || "Unknown"));
+      notify("Gagal membuat paket kombo: " + (comboErr?.message || "Unknown"), "error");
       setIsSavingCombo(false);
       return;
     }
@@ -544,19 +558,57 @@ export default function PemilikDashboardPage() {
     setComboName("");
     setComboDesc("");
     setComboProductIds([]);
+    notify("Paket kombo hemat berhasil diterbitkan!", "success");
     await refreshData();
   };
 
-  const handleDeleteCombo = async (comboId: string) => {
-    if (!supabase || !confirm("Hapus paket kombo ini?")) return;
-    await supabase.from("combo_packages").update({ is_active: false }).eq("id", comboId);
+  const handleDeleteCombo = async (comboId: string, comboTitle: string) => {
+    if (!supabase) return;
+    const confirmed = await confirmDialog({
+      title: "Hapus Paket Kombo",
+      message: `Hapus paket kombo "${comboTitle}"? Paket tidak lagi muncul untuk penyewa.`,
+      confirmLabel: "Ya, Hapus Paket",
+      cancelLabel: "Batal",
+      destructive: true,
+    });
+    if (!confirmed) return;
+
+    const { error } = await supabase
+      .from("combo_packages")
+      .update({ is_active: false })
+      .eq("id", comboId);
+    if (error) {
+      notify("Gagal menghapus paket kombo: " + error.message, "error");
+      return;
+    }
+    notify("Paket kombo berhasil dihapus.", "success");
     await refreshData();
   };
+
+  const activeToolCategories = Array.from(
+    new Set(myTools.map((t) => t.category || "Lainnya"))
+  );
+  const effectiveCategoryFilter =
+    katalogCategoryFilter === "Semua" || activeToolCategories.includes(katalogCategoryFilter)
+      ? katalogCategoryFilter
+      : "Semua";
+  const filteredKatalogTools =
+    effectiveCategoryFilter === "Semua"
+      ? myTools
+      : myTools.filter((t) => (t.category || "Lainnya") === effectiveCategoryFilter);
+
+  const groupedKatalogTools = new Map<string, ToolItem[]>();
+  for (const t of filteredKatalogTools) {
+    const catKey = t.category || "Lainnya";
+    const list = groupedKatalogTools.get(catKey) || [];
+    list.push(t);
+    groupedKatalogTools.set(catKey, list);
+  }
 
   const navItems: PortalNavItem[] = [
     { id: "overview", label: "Statistik & Keuangan", icon: <LayoutDashboard className="w-4 h-4" /> },
     { id: "pesanan", label: "Permintaan & Pesanan", icon: <ClipboardList className="w-4 h-4" />, badge: pendingApprovals.length + activeOrderCount },
-    { id: "katalog", label: "Unit Barang (CRUD)", icon: <Package className="w-4 h-4" />, badge: myTools.length },
+    { id: "katalog", label: "Unit Barang", icon: <Package className="w-4 h-4" />, badge: myTools.length },
     { id: "combos", label: "Paket Kombo Hemat", icon: <Layers className="w-4 h-4" />, badge: myCombos.length },
     { id: "profil", label: "Profil Toko", icon: <User className="w-4 h-4" /> },
   ];
@@ -569,13 +621,15 @@ export default function PemilikDashboardPage() {
       activeNav={activeNav}
       onSelectNav={setActiveNav}
       headerRight={
-        <button
-          type="button"
-          onClick={() => openAddToolModal()}
-          className="px-3.5 min-h-[42px] bg-[#1d3a28] hover:bg-[#152a1b] text-white font-mono text-[clamp(0.68rem,1vw,0.75rem)] font-bold uppercase flex items-center gap-1.5 cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" /> Tambah Unit
-        </button>
+        activeNav !== "katalog" ? (
+          <button
+            type="button"
+            onClick={() => openAddToolModal()}
+            className="px-4 min-h-[42px] rounded-lg bg-[#1d3a28] hover:bg-[#152a1b] text-white text-[clamp(0.75rem,1vw,0.82rem)] font-semibold flex items-center gap-1.5 transition-colors duration-150 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" /> Tambah Unit
+          </button>
+        ) : undefined
       }
     >
       {activeNav === "overview" && (
@@ -757,7 +811,14 @@ export default function PemilikDashboardPage() {
                     <div>
                       <p className="font-mono text-[10px] font-bold text-stone-500 uppercase">Kuesioner Peminjam</p>
                       <p>Tujuan: <strong>{ord.questionnaire?.destination || "-"}</strong></p>
-                      <p>Peserta: {ord.questionnaire?.participants || "-"} • Pengalaman: {ord.questionnaire?.experience || "-"}</p>
+                      <p>
+                        {ord.questionnaire?.participants ? (
+                          <>
+                            Peserta: {ord.questionnaire.participants} •{" "}
+                          </>
+                        ) : null}
+                        Pengalaman: {ord.questionnaire?.experience || "-"}
+                      </p>
                       {ord.questionnaire?.notes && <p className="text-stone-600">Catatan: {ord.questionnaire.notes}</p>}
                     </div>
                     <div>
@@ -871,74 +932,144 @@ export default function PemilikDashboardPage() {
       )}
 
       {activeNav === "katalog" && (
-        <div className="bg-white border border-stone-300 p-5 sm:p-6 space-y-4">
+        <div className="bg-white border border-stone-300 rounded-lg p-4 sm:p-6 space-y-5">
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-stone-200 pb-4">
-            <div>
-              <h3 className="font-bold text-xs font-mono uppercase tracking-wider text-[#1d3a28]">
+            <div className="min-w-0">
+              <h3 className="text-[clamp(0.95rem,1.4vw,1.1rem)] font-bold text-[#1d3a28]">
                 Daftar Unit Barang Toko ({myTools.length})
               </h3>
-              <p className="text-[11px] text-stone-500">1 unit = 1 stok dengan foto kondisi asli yang seragam (800×800px).</p>
+              <p className="text-xs text-stone-500 mt-0.5">
+                1 unit = 1 stok dengan foto kondisi asli yang seragam (800×800px).
+              </p>
             </div>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
               <button
+                type="button"
                 onClick={() => setIsRequestItemOpen(true)}
-                className="px-3.5 py-2 bg-white border border-stone-800 text-stone-900 font-mono text-xs font-bold uppercase cursor-pointer"
+                className="flex-1 sm:flex-initial min-h-[42px] px-4 py-2 bg-white hover:bg-stone-100 border border-stone-300 hover:border-stone-400 text-stone-800 rounded-lg text-xs font-semibold transition-colors duration-150 cursor-pointer"
               >
                 Ajukan Nama Barang Baru
               </button>
               <button
+                type="button"
                 onClick={() => openAddToolModal()}
-                className="px-4 py-2 bg-[#1d3a28] text-white font-mono text-xs font-bold uppercase flex items-center gap-1 cursor-pointer"
+                className="flex-1 sm:flex-initial min-h-[42px] px-4 py-2 bg-[#1d3a28] hover:bg-[#152a1b] text-white rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors duration-150 cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" /> Tambah Unit
+                <Plus className="w-4 h-4" /> Tambah Unit
               </button>
             </div>
           </div>
 
-          {myTools.length === 0 ? (
+          {activeToolCategories.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setKatalogCategoryFilter("Semua")}
+                className={`min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors duration-150 cursor-pointer ${
+                  effectiveCategoryFilter === "Semua"
+                    ? "bg-[#1d3a28] text-white border-[#1d3a28]"
+                    : "bg-[#f4f2eb] text-stone-700 border-stone-300 hover:bg-stone-200"
+                }`}
+              >
+                Semua ({myTools.length})
+              </button>
+              {activeToolCategories.map((cat) => {
+                const count = myTools.filter((t) => (t.category || "Lainnya") === cat).length;
+                const isSelected = effectiveCategoryFilter === cat;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setKatalogCategoryFilter(cat)}
+                    className={`min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors duration-150 cursor-pointer ${
+                      isSelected
+                        ? "bg-[#1d3a28] text-white border-[#1d3a28]"
+                        : "bg-[#f4f2eb] text-stone-700 border-stone-300 hover:bg-stone-200"
+                    }`}
+                  >
+                    {cat} ({count})
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {filteredKatalogTools.length === 0 ? (
             <p className="text-xs text-stone-500 font-mono py-4">Belum ada unit barang terdaftar.</p>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {myTools.map((t) => (
-                <div key={t.id} className="flex flex-col sm:flex-row gap-4 p-4 border border-stone-300 bg-[#f4f2eb]">
-                  <img src={t.img} alt={t.name} className="w-24 h-24 object-cover border border-stone-300 shrink-0 bg-white" />
-                  <div className="flex-1 text-xs space-y-1.5">
-                    <div className="flex justify-between items-start gap-2">
-                      <p className="font-bold text-sm text-stone-900">{t.name}</p>
-                      <span className="px-2 py-0.5 bg-white border border-stone-300 font-mono text-[10px]">
-                        {t.category}
-                      </span>
-                    </div>
-                    <p className="font-mono text-[#1d3a28] font-bold">
-                      Rp {t.price.toLocaleString("id-ID")} / hari
-                    </p>
-                    {(t.sizeType || t.sizeDetail) && (
-                      <p className="font-mono text-[11px] text-stone-700 bg-white px-2 py-1 border border-stone-200 inline-block">
-                        Ukuran: <strong>{t.sizeType}</strong> {t.sizeDetail ? `(${t.sizeDetail})` : ""}
-                      </p>
-                    )}
-                    <div className="flex flex-wrap gap-1.5 pt-2">
-                      <button
-                        onClick={() => openEditToolModal(t)}
-                        className="px-2.5 py-1.5 bg-white border border-stone-400 hover:bg-stone-100 font-mono text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer"
-                      >
-                        <Pencil className="w-3 h-3" /> Edit
-                      </button>
-                      <button
-                        onClick={() => openAddToolModal(t)}
-                        className="px-2.5 py-1.5 bg-[#1d3a28] text-white font-mono text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer"
-                      >
-                        <Copy className="w-3 h-3" /> Tambah Unit Serupa
-                      </button>
-                      <button
-                        onClick={() => handleDeleteTool(t)}
-                        className="px-2.5 py-1.5 bg-rose-600 text-white font-mono text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer"
-                      >
-                        <Trash2 className="w-3 h-3" /> Hapus
-                      </button>
-                    </div>
+            <div className="space-y-6">
+              {Array.from(groupedKatalogTools.entries()).map(([categoryName, categoryTools]) => (
+                <section key={categoryName} className="space-y-3">
+                  <div className="flex items-center justify-between border-b border-stone-200 pb-2">
+                    <h4 className="font-mono text-xs font-bold uppercase tracking-wider text-stone-700">
+                      Kategori {categoryName}
+                    </h4>
+                    <span className="px-2.5 py-0.5 rounded-md bg-[#f4f2eb] border border-stone-300 font-mono text-[11px] font-semibold text-stone-700">
+                      {categoryTools.length} Unit
+                    </span>
                   </div>
-                </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
+                    {categoryTools.map((t) => (
+                      <article
+                        key={t.id}
+                        className="flex flex-col h-full p-4 border border-stone-300 bg-[#f4f2eb] rounded-lg transition-shadow duration-150 hover:shadow-sm min-w-0"
+                      >
+                        <div className="flex flex-col sm:flex-row gap-4 flex-1 min-w-0">
+                          <img
+                            src={t.img}
+                            alt={t.name}
+                            className="w-full sm:w-24 h-44 sm:h-24 object-cover rounded-lg border border-stone-300 shrink-0 bg-white"
+                          />
+                          <div className="flex-1 min-w-0 flex flex-col gap-1.5">
+                            <div className="flex justify-between items-start gap-2">
+                              <p className="font-semibold text-sm sm:text-base text-stone-900 leading-snug break-words">
+                                {t.name}
+                              </p>
+                              <span className="px-2 py-0.5 bg-white border border-stone-300 rounded-md font-mono text-[10px] font-medium text-stone-700 shrink-0">
+                                {t.category}
+                              </span>
+                            </div>
+                            <p className="font-mono text-[#1d3a28] font-semibold text-xs sm:text-sm">
+                              Rp {t.price.toLocaleString("id-ID")} <span className="text-[11px] font-normal text-stone-600">/ hari</span>
+                            </p>
+                            {(t.sizeType || t.sizeDetail) && (
+                              <p className="text-[11px] font-mono text-stone-700 bg-white px-2.5 py-1.5 border border-stone-200 rounded-md leading-snug break-words">
+                                <span className="text-stone-500">Ukuran:</span>{" "}
+                                <strong className="text-stone-900">{t.sizeType || "-"}</strong>
+                                {t.sizeDetail ? ` — ${t.sizeDetail}` : ""}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="mt-auto pt-3 mt-3 border-t border-stone-300/75 flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openAddToolModal(t)}
+                            className="min-h-[40px] px-3.5 py-2 bg-[#1d3a28] hover:bg-[#152a1b] text-white rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors duration-150 cursor-pointer"
+                          >
+                            <Copy className="w-3.5 h-3.5" /> Tambah Unit Serupa
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditToolModal(t)}
+                            className="min-h-[40px] px-3.5 py-2 bg-white hover:bg-stone-100 text-stone-800 border border-stone-300 hover:border-stone-400 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors duration-150 cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" /> Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteTool(t)}
+                            className="min-h-[40px] px-3 py-2 ml-auto text-stone-500 hover:text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors duration-150 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" /> Hapus
+                          </button>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                </section>
               ))}
             </div>
           )}
@@ -977,8 +1108,13 @@ export default function PemilikDashboardPage() {
                       </span>
                       <h4 className="font-bold text-base text-stone-900 mt-1">{c.name}</h4>
                     </div>
-                    <button onClick={() => handleDeleteCombo(c.id)} className="p-1.5 bg-rose-600 text-white cursor-pointer">
-                      <Trash2 className="w-3.5 h-3.5" />
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteCombo(c.id, c.name)}
+                      className="min-h-[38px] px-2.5 py-1.5 rounded-lg text-stone-500 hover:text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition-colors cursor-pointer"
+                      aria-label={`Hapus paket ${c.name}`}
+                    >
+                      <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
                   <p className="text-stone-600">{c.description}</p>
